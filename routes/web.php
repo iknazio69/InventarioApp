@@ -1,0 +1,154 @@
+
+<?php
+
+use App\Http\Controllers\LoteController;
+use App\Http\Controllers\ProductoController;
+use App\Http\Controllers\ProfileController;
+use App\Http\Controllers\MovimientoController;
+use App\Http\Controllers\ProveedorController;
+use App\Http\Controllers\OrdenCompraController;
+use App\Http\Controllers\UserController;
+use App\Http\Controllers\CategoriaController;
+use App\Http\Controllers\DashboardController;
+use App\Http\Controllers\AuditoriaController;
+use App\Http\Controllers\BitacoraController;
+use App\Http\Controllers\RecepcionController;
+use Illuminate\Support\Facades\Route;
+
+// Los ids de las rutas deben ser números.
+Route::pattern('producto', '[0-9]+');
+Route::pattern('lote', '[0-9]+');
+Route::pattern('proveedor', '[0-9]+');
+Route::pattern('ordenes_compra', '[0-9]+');
+Route::pattern('usuario', '[0-9]+');
+Route::pattern('categoria', '[0-9]+');
+
+Route::get('/', function () {
+    return view('welcome');
+});
+
+Route::get('/dashboard', [DashboardController::class, 'index'])
+    ->middleware(['auth', 'verified'])
+    ->name('dashboard');
+
+Route::middleware('auth')->group(function () {
+
+    Route::get('/profile', [ProfileController::class, 'edit'])->name('profile.edit');
+    Route::patch('/profile', [ProfileController::class, 'update'])->name('profile.update');
+    Route::delete('/profile', [ProfileController::class, 'destroy'])->name('profile.destroy');
+
+    // Cualquier usuario logueado puede ver productos
+    Route::get('/productos', [ProductoController::class, 'index'])->name('productos.index');
+
+    // Cualquier usuario logueado puede ver lotes
+    Route::get('/lotes', [LoteController::class, 'index'])->name('lotes.index');
+
+    // Cualquier usuario logueado puede ver movimientos
+    Route::get('/movimientos', [MovimientoController::class, 'index'])->name('movimientos.index');
+
+    // Cualquier usuario logueado puede ver proveedores
+    Route::get('/proveedores', [ProveedorController::class, 'index'])->name('proveedores.index');
+
+    // Cualquier usuario logueado puede ver órdenes de compra
+    Route::get('/ordenes-compra', [OrdenCompraController::class, 'index'])->name('ordenes-compra.index');
+
+    // Productos, lotes y movimientos: solo admin y bodega
+    Route::middleware('role:admin|bodega')->group(function () {
+
+        Route::get('/productos/inactivos', [ProductoController::class, 'inactivos'])->name('productos.inactivos');
+        Route::patch('/productos/{producto}/reactivar', [ProductoController::class, 'reactivar'])->name('productos.reactivar');
+
+        Route::post('/productos', [ProductoController::class, 'store'])->name('productos.store');
+        Route::get('/productos/{producto}/editar', [ProductoController::class, 'edit'])->name('productos.edit');
+        Route::put('/productos/{producto}', [ProductoController::class, 'update'])->name('productos.update');
+        Route::delete('/productos/{producto}', [ProductoController::class, 'destroy'])->name('productos.destroy');
+
+        // Gestión de lotes
+        Route::get('/lotes/crear', [LoteController::class, 'create'])->name('lotes.create');
+        Route::post('/lotes', [LoteController::class, 'store'])->name('lotes.store');
+
+        // Recepción de órdenes de compra: bodega y admin
+        Route::get('/ordenes-compra/{ordenes_compra}/recepcion', [RecepcionController::class, 'mostrar'])
+            ->name('ordenes-compra.recepcion');
+
+        Route::post('/ordenes-compra/{ordenes_compra}/recepcion/lotes', [RecepcionController::class, 'guardarLote'])
+            ->name('ordenes-compra.recepcion.lotes');
+
+        Route::post('/ordenes-compra/{ordenes_compra}/recepcion/finalizar', [RecepcionController::class, 'finalizar'])
+            ->name('ordenes-compra.recepcion.finalizar');
+
+        Route::post('/movimientos', [MovimientoController::class, 'store'])->name('movimientos.store');
+
+        Route::resource('categorias', CategoriaController::class)->except(['show']);
+    });
+
+    // Proveedores y órdenes de compra: solo admin y comprador
+    Route::middleware('role:admin|comprador')->group(function () {
+
+        Route::post('/proveedores', [ProveedorController::class, 'store'])->name('proveedores.store');
+        Route::get('/proveedores/{proveedor}/editar', [ProveedorController::class, 'edit'])->name('proveedores.edit');
+        Route::put('/proveedores/{proveedor}', [ProveedorController::class, 'update'])->name('proveedores.update');
+        Route::delete('/proveedores/{proveedor}', [ProveedorController::class, 'destroy'])->name('proveedores.destroy');
+
+        Route::post('/ordenes-compra', [OrdenCompraController::class, 'store'])->name('ordenes-compra.store');
+        Route::get('/ordenes-compra/{ordenes_compra}/editar', [OrdenCompraController::class, 'edit'])->name('ordenes-compra.edit');
+        Route::put('/ordenes-compra/{ordenes_compra}', [OrdenCompraController::class, 'update'])->name('ordenes-compra.update');
+        Route::delete('/ordenes-compra/{ordenes_compra}', [OrdenCompraController::class, 'destroy'])->name('ordenes-compra.destroy');
+
+        // Flujo de órdenes de compra
+        Route::post('/ordenes-compra/{ordenes_compra}/revision', [OrdenCompraController::class, 'enviarARevision'])
+            ->name('ordenes-compra.revision');
+
+        Route::post('/ordenes-compra/{ordenes_compra}/enviada', [OrdenCompraController::class, 'marcarEnviada'])
+            ->name('ordenes-compra.enviada');
+    });
+
+    // Ver detalle de una orden
+    Route::get('/ordenes-compra/{ordenes_compra}', [OrdenCompraController::class, 'show'])
+        ->name('ordenes-compra.show');
+
+    // Descargar PDF: cualquier usuario autenticado
+    Route::get('/ordenes-compra/{ordenes_compra}/pdf', [OrdenCompraController::class, 'descargar'])
+        ->name('ordenes-compra.pdf');
+
+    // Descargar documento de respaldo: cualquier usuario autenticado
+    Route::get('/ordenes-compra/{ordenes_compra}/documento', [OrdenCompraController::class, 'documento'])
+        ->name('ordenes-compra.documento');
+
+    // Gestión de usuarios y aprobación/rechazo de órdenes: solo admin
+    Route::middleware('role:admin')->group(function () {
+
+        // Aprobar o rechazar órdenes de compra
+        Route::post('/ordenes-compra/{ordenes_compra}/aprobar', [OrdenCompraController::class, 'aprobar'])
+            ->name('ordenes-compra.aprobar');
+
+        Route::post('/ordenes-compra/{ordenes_compra}/rechazar', [OrdenCompraController::class, 'rechazar'])
+            ->name('ordenes-compra.rechazar');
+
+        // Gestión de usuarios
+        Route::get('/usuarios', [UserController::class, 'index'])->name('usuarios.index');
+        Route::get('/usuarios/crear', [UserController::class, 'create'])->name('usuarios.create');
+        Route::post('/usuarios', [UserController::class, 'store'])->name('usuarios.store');
+        Route::get('/usuarios/{usuario}/editar', [UserController::class, 'edit'])->name('usuarios.edit');
+        Route::put('/usuarios/{usuario}', [UserController::class, 'update'])->name('usuarios.update');
+        Route::delete('/usuarios/{usuario}', [UserController::class, 'destroy'])->name('usuarios.destroy');
+    });
+
+    // Auditoría: admin y auditor
+    Route::middleware('role:admin|auditor')->group(function () {
+
+        // Bitácora general
+        Route::get('/auditoria', [AuditoriaController::class, 'index'])->name('auditoria.index');
+        Route::get('/auditoria/exportar', [AuditoriaController::class, 'exportar'])->name('auditoria.exportar');
+
+        // Registro de accesos
+        Route::get('/auditoria/accesos', [BitacoraController::class, 'accesos'])->name('auditoria.accesos');
+        Route::get('/auditoria/accesos/exportar', [BitacoraController::class, 'exportarAccesos'])->name('auditoria.accesos.exportar');
+
+        // Registro de actividad
+        Route::get('/auditoria/actividad', [BitacoraController::class, 'actividad'])->name('auditoria.actividad');
+        Route::get('/auditoria/actividad/exportar', [BitacoraController::class, 'exportarActividad'])->name('auditoria.actividad.exportar');
+    });
+});
+
+require __DIR__.'/auth.php';

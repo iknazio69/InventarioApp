@@ -1,0 +1,355 @@
+<?php
+
+namespace App\Http\Controllers;
+
+
+
+use App\Models\OrdenCompra;
+use App\Models\OrdenCompraItem;
+use App\Models\Producto;
+use App\Models\Proveedor;
+use App\Models\Bitacora;
+use Barryvdh\DomPDF\Facade\Pdf;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
+
+class OrdenCompraController extends Controller
+{
+    public function index(Request $request)
+    {
+        $query = OrdenCompra::with(['proveedor', 'user']);
+
+        if ($request->filled('estado') && array_key_exists($request->estado, OrdenCompra::ESTADOS)) {
+            $query->where('estado', $request->estado);
+        }
+
+        $ordenes = $query->latest()->paginate(10)->withQueryString();
+
+        $conteos = OrdenCompra::selectRaw('estado, COUNT(*) as cantidad')
+            ->groupBy('estado')
+            ->pluck('cantidad', 'estado');
+
+        $proveedores = Proveedor::orderBy('nombre')->get();
+        $productos = Producto::where('activo', true)->orderBy('nombre')->get();
+
+        return view('ordenes-compra.index', compact(
+            'ordenes',
+            'conteos',
+            'proveedores',
+            'productos'
+        ));
+    }
+
+    public function store(Request $request)
+    {
+        $this->validar($request);
+
+        $enRevision = $request->input('accion') === 'revision';
+
+        DB::transaction(function () use ($request, $enRevision) {
+            $orden = OrdenCompra::create([
+                'proveedor_id' => $request->proveedor_id,
+                'user_id' => auth()->id(),
+                'estado' => $enRevision ? 'en_revision' : 'borrador',
+                'fecha' => $request->fecha,
+                'notas' => $request->notas,
+                'enviada_revision_at' => $enRevision ? now() : null,
+            ]);
+
+            $this->guardarItems($orden, $request);
+        });
+
+        return redirect()->route('ordenes-compra.index')->with(
+            'success',
+            $enRevision
+                ? 'Orden enviada a revisión del administrador.'
+                : 'Orden guardada como borrador.'
+        );
+    }
+
+    public function show(OrdenCompra $ordenes_compra)
+    {
+        $ordenes_compra->load([
+            'proveedor',
+            'items.producto',
+            'items.lotes',
+            'user',
+            'revisor',
+            'receptor',
+            'lotes.producto',
+        ]);
+
+        return view('ordenes-compra.show', [
+            'orden' => $ordenes_compra
+        ]);
+    }
+
+    public function edit(OrdenCompra $ordenes_compra)
+    {
+        if (! $ordenes_compra->puedeEditarse()) {
+            return $this->noEditable($ordenes_compra);
+        }
+
+        $ordenes_compra->load('items');
+
+        $productos = Producto::where('activo', true)
+            ->orWhereIn('id', $ordenes_compra->items->pluck('producto_id'))
+            ->orderBy('nombre')
+            ->get();
+
+        return view('ordenes-compra.edit', [
+            'orden' => $ordenes_compra,
+            'proveedores' => Proveedor::orderBy('nombre')->get(),
+            'productos' => $productos,
+        ]);
+    }
+
+    public function update(Request $request, OrdenCompra $ordenes_compra)
+    {
+        if (! $ordenes_compra->puedeEditarse()) {
+            return $this->noEditable($ordenes_compra);
+        }
+
+        $this->validar($request);
+
+        $enRevision = $request->input('accion') === 'revision';
+
+        // Guardar el estado anterior de los productos
+        $antes = $this->resumenItems($ordenes_compra);
+
+        DB::transaction(function () use ($request, $ordenes_compra, $enRevision) {
+
+            $ordenes_compra->items()->delete();
+
+            $this->guardarItems($ordenes_compra, $request);
+
+            $ordenes_compra->update([
+                'proveedor_id' => $request->proveedor_id,
+                'fecha' => $request->fecha,
+                'notas' => $request->notas,
+                'estado' => $enRevision
+                    ? 'en_revision'
+                    : $ordenes_compra->estado,
+                'enviada_revision_at' => $enRevision
+                    ? now()
+                    : $ordenes_compra->enviada_revision_at,
+            ]);
+        });
+
+        // Obtener el nuevo estado de los productos
+        $despues = $this->resumenItems($ordenes_compra);
+
+        // Registrar solamente si hubo cambios en los productos
+        if ($antes !== $despues) {
+            Bitacora::registrar(
+                'modificado',
+                'modificó los productos de la orden de compra «' . $ordenes_compra->codigo . '»',
+                [
+                    'modulo' => 'Órdenes de compra',
+                    'entidad_tipo' => OrdenCompra::class,
+                    'entidad_id' => $ordenes_compra->id,
+                    'antes' => [
+                        'productos' => $antes
+                    ],
+                    'despues' => [
+                        'productos' => $despues
+                    ],
+                ]
+            );
+        }
+
+        return redirect()->route('ordenes-compra.show', $ordenes_compra)->with(
+            'success',
+            $enRevision
+                ? 'Orden enviada a revisión del administrador.'
+                : 'Cambios guardados.'
+        );
+    }
+
+    public function destroy(OrdenCompra $ordenes_compra)
+    {
+        if (! $ordenes_compra->puedeEditarse()) {
+            return redirect()->route('ordenes-compra.index')
+                ->with('error', 'Solo se pueden eliminar órdenes en borrador o rechazadas.');
+        }
+
+        $ordenes_compra->delete();
+
+        return redirect()->route('ordenes-compra.index')
+            ->with('success', 'Orden de compra eliminada.');
+    }
+
+    // ---------- Flujo de revisión ----------
+
+    public function enviarARevision(OrdenCompra $ordenes_compra)
+    {
+        if (! $ordenes_compra->puedeEditarse()) {
+            return $this->noEditable($ordenes_compra);
+        }
+
+        if ($ordenes_compra->items()->count() === 0) {
+            return back()->with('error', 'La orden no tiene productos.');
+        }
+
+        $ordenes_compra->update([
+            'estado' => 'en_revision',
+            'enviada_revision_at' => now(),
+        ]);
+
+        return redirect()->route('ordenes-compra.show', $ordenes_compra)
+            ->with('success', 'Orden enviada a revisión del administrador.');
+    }
+
+    public function aprobar(OrdenCompra $ordenes_compra)
+    {
+        if ($ordenes_compra->estado !== 'en_revision') {
+            return back()->with('error', 'Solo se pueden aprobar órdenes que están en revisión.');
+        }
+
+        $ordenes_compra->update([
+            'estado' => 'aprobada',
+            'revisada_por' => auth()->id(),
+            'revisada_at' => now(),
+            'motivo_rechazo' => null,
+        ]);
+
+        return redirect()->route('ordenes-compra.show', $ordenes_compra)
+            ->with('success', 'Orden aprobada. Ya se puede descargar en PDF.');
+    }
+
+    public function rechazar(Request $request, OrdenCompra $ordenes_compra)
+    {
+        if ($ordenes_compra->estado !== 'en_revision') {
+            return back()->with('error', 'Solo se pueden rechazar órdenes que están en revisión.');
+        }
+
+        $request->validate([
+            'motivo_rechazo' => 'required|string|min:5|max:500',
+        ], [
+            'motivo_rechazo.required' => 'Indica el motivo del rechazo para que el comprador sepa qué corregir.',
+            'motivo_rechazo.min' => 'El motivo debe tener al menos 5 caracteres.',
+            'motivo_rechazo.max' => 'El motivo no puede superar los 500 caracteres.',
+        ]);
+
+        $ordenes_compra->update([
+            'estado' => 'rechazada',
+            'motivo_rechazo' => $request->motivo_rechazo,
+            'revisada_por' => auth()->id(),
+            'revisada_at' => now(),
+        ]);
+
+        return redirect()->route('ordenes-compra.show', $ordenes_compra)
+            ->with('success', 'Orden rechazada. Vuelve al comprador para que la corrija.');
+    }
+
+    public function marcarEnviada(OrdenCompra $ordenes_compra)
+    {
+        if ($ordenes_compra->estado !== 'aprobada') {
+            return back()->with('error', 'Solo se puede marcar como enviada una orden aprobada.');
+        }
+
+        $ordenes_compra->update([
+            'estado' => 'enviada'
+        ]);
+
+        return redirect()->route('ordenes-compra.show', $ordenes_compra)
+            ->with('success', 'Orden marcada como enviada al proveedor.');
+    }
+
+    public function descargar(OrdenCompra $ordenes_compra)
+    {
+        if (
+            ! in_array($ordenes_compra->estado, ['aprobada', 'enviada', 'recibida'])
+            || $ordenes_compra->esManual()
+        ) {
+            return redirect()->route('ordenes-compra.show', $ordenes_compra)
+                ->with('error', 'El PDF solo está disponible para órdenes de compra aprobadas.');
+        }
+
+        $ordenes_compra->load([
+            'proveedor',
+            'items.producto',
+            'user',
+            'revisor'
+        ]);
+
+        return Pdf::loadView('ordenes-compra.pdf', [
+            'orden' => $ordenes_compra
+        ])
+            ->setPaper('a4')
+            ->download('orden_compra_' . $ordenes_compra->codigo . '.pdf');
+    }
+
+    // ---------- Descarga de documento de respaldo ----------
+
+    public function documento(OrdenCompra $ordenes_compra)
+    {
+        abort_unless(
+            $ordenes_compra->documento_respaldo
+            && Storage::disk('local')->exists($ordenes_compra->documento_respaldo),
+            404
+        );
+
+        $extension = pathinfo(
+            $ordenes_compra->documento_respaldo,
+            PATHINFO_EXTENSION
+        );
+
+        return Storage::disk('local')->download(
+            $ordenes_compra->documento_respaldo,
+            'respaldo_' . $ordenes_compra->codigo . '.' . $extension
+        );
+    }
+
+    // ---------- Métodos de apoyo ----------
+
+    private function validar(Request $request): void
+    {
+        $request->validate([
+            'proveedor_id' => 'required|exists:proveedores,id',
+            'fecha' => 'required|date',
+            'notas' => 'nullable|string',
+            'productos' => 'required|array|min:1',
+            'productos.*' => 'required|exists:productos,id',
+            'cantidades' => 'required|array|min:1',
+            'cantidades.*' => 'required|integer|min:1',
+            'precios' => 'nullable|array',
+            'precios.*' => 'nullable|numeric|min:0',
+        ]);
+    }
+
+    private function guardarItems(OrdenCompra $orden, Request $request): void
+    {
+        foreach ($request->productos as $i => $productoId) {
+            OrdenCompraItem::create([
+                'orden_compra_id' => $orden->id,
+                'producto_id' => $productoId,
+                'cantidad' => $request->cantidades[$i],
+                'precio_unitario' => $request->precios[$i] ?? null,
+            ]);
+        }
+    }
+
+    private function resumenItems(OrdenCompra $orden): string
+    {
+        return $orden->items()
+            ->with('producto')
+            ->get()
+            ->map(fn ($i) =>
+                ($i->producto->nombre ?? '#' . $i->producto_id)
+                . ' × ' . $i->cantidad
+                . ($i->precio_unitario !== null
+                    ? ' a $' . number_format($i->precio_unitario, 0, ',', '.')
+                    : '')
+            )
+            ->sort()
+            ->implode(' · ');
+    }
+
+    private function noEditable(OrdenCompra $orden)
+    {
+        return redirect()->route('ordenes-compra.show', $orden)
+            ->with('error', 'Esta orden no se puede modificar en su estado actual.');
+    }
+}
