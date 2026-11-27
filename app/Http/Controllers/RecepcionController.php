@@ -35,8 +35,8 @@ class RecepcionController extends Controller
                 Rule::exists('ordenes_compra_items', 'id')->where('orden_compra_id', $ordenes_compra->id)],
         ]);
 
-        $item = $ordenes_compra->items()->with(['producto', 'lotes'])->findOrFail($request->orden_compra_item_id);
-        $pendiente = $item->pendiente;
+        $item = $ordenes_compra->items()->with('producto')->findOrFail($request->orden_compra_item_id);
+        $ordenado = (int) $item->cantidad;
         $vence = (bool) ($item->producto->requiere_vencimiento ?? true);
 
         $request->validate([
@@ -44,13 +44,13 @@ class RecepcionController extends Controller
             'numero_lote' => ['required', 'string', 'max:255',
                 Rule::unique('lotes', 'numero_lote')->where('producto_id', $item->producto_id)],
             'fecha_vencimiento' => [$vence ? 'required' : 'nullable', 'date', 'after_or_equal:today'],
-            // Si lo recibido es distinto de lo pendiente, hay que explicarlo
-            'observacion' => [(int) $request->cantidad !== $pendiente ? 'required' : 'nullable', 'string', 'max:500'],
+            // Si lo recibido es distinto de lo pedido, hay que explicarlo
+            'observacion' => [(int) $request->cantidad !== $ordenado ? 'required' : 'nullable', 'string', 'max:500'],
         ], [
             'numero_lote.unique' => 'Ya existe un lote con ese número para este producto.',
             'fecha_vencimiento.required' => 'Este producto vence: indica la fecha de vencimiento.',
             'fecha_vencimiento.after_or_equal' => 'La fecha de vencimiento no puede ser anterior a hoy.',
-            'observacion.required' => "La cantidad recibida es distinta de la pendiente ({$pendiente}): indica el motivo en la observación.",
+            'observacion.required' => "La cantidad recibida es distinta de la pedida ({$ordenado}): indica el motivo en la observación.",
         ]);
 
         DB::transaction(function () use ($registro, $ordenes_compra, $item, $request, $vence) {
@@ -73,19 +73,12 @@ class RecepcionController extends Controller
             return $this->noRecibible($ordenes_compra);
         }
 
-        $ordenes_compra->load('items.lotes');
-
-        if ($ordenes_compra->items->sum(fn ($i) => $i->lotes->count()) === 0) {
+        if (! $ordenes_compra->lotes()->exists()) {
             return back()->with('error', 'Registra al menos un lote antes de finalizar la recepción.');
         }
 
-        $hayPendientes = $ordenes_compra->items->contains(fn ($i) => $i->pendiente > 0);
-
         $request->validate([
-            'observacion_recepcion' => [$hayPendientes ? 'required' : 'nullable', 'string', 'min:5', 'max:500'],
-        ], [
-            'observacion_recepcion.required' => 'Hay productos que no se recibieron completos: explica qué pasó con lo pendiente.',
-            'observacion_recepcion.min' => 'La observación debe tener al menos 5 caracteres.',
+            'observacion_recepcion' => 'nullable|string|max:500',
         ]);
 
         $ordenes_compra->update([

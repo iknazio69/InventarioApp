@@ -5,14 +5,12 @@
         $datosItems = $orden->items->mapWithKeys(fn ($i) => [$i->id => [
             'producto' => $i->producto->nombre ?? '-',
             'unidad' => $i->producto->unidad_medida ?? '',
-            'ordenado' => $i->cantidad,
+            'ordenado' => (int) $i->cantidad,
             'recibido' => $i->recibido,
-            'pendiente' => $i->pendiente,
             'vence' => (bool) ($i->producto->requiere_vencimiento ?? true),
         ]]);
         $totalItems = $orden->items->count();
-        $completos = $orden->items->filter(fn ($i) => $i->recibido >= $i->cantidad)->count();
-        $pendientes = $orden->items->filter(fn ($i) => $i->pendiente > 0);
+        $conLote = $orden->items->filter(fn ($i) => $i->lotes->isNotEmpty())->count();
     @endphp
 
     @if (session('success'))
@@ -52,11 +50,10 @@
     {{-- Avance --}}
     <div class="row g-3 mb-3">
         @foreach ([
-            ['Productos completos', $completos . ' de ' . $totalItems, '#16A34A', '#DCFCE7', 'bi-check-circle'],
+            ['Productos con lote registrado', $conLote . ' de ' . $totalItems, '#16A34A', '#DCFCE7', 'bi-check-circle'],
             ['Lotes registrados', $lotesRegistrados, '#2563EB', '#DBEAFE', 'bi-box-seam'],
-            ['Productos con pendiente', $pendientes->count(), '#D97706', '#FEF3C7', 'bi-hourglass-split'],
         ] as [$titulo, $valor, $color, $bg, $icono])
-            <div class="col-12 col-md-4">
+            <div class="col-12 col-md-6">
                 <div class="ds-card p-3 d-flex justify-content-between align-items-center h-100">
                     <div>
                         <div class="text-muted small">{{ $titulo }}</div>
@@ -84,8 +81,6 @@
                         <th class="ps-3 fw-normal">Producto</th>
                         <th class="fw-normal text-end">Ordenado</th>
                         <th class="fw-normal text-end">Recibido</th>
-                        <th class="fw-normal text-end">Pendiente</th>
-                        <th class="fw-normal">Estado</th>
                         <th class="fw-normal text-end pe-3">Acción</th>
                     </tr>
                 </thead>
@@ -94,10 +89,7 @@
                         @php
                             $r = $item->recibido;
                             $o = (int) $item->cantidad;
-                            [$textoEstado, $colorEstado, $bgEstado] = $r == 0
-                                ? ['Sin recibir', '#64748B', '#F1F5F9']
-                                : ($r < $o ? ['Parcial', '#B45309', '#FEF3C7']
-                                : ($r == $o ? ['Completo', '#16A34A', '#DCFCE7'] : ['Excedido', '#2563EB', '#DBEAFE']));
+                            $colorRecibido = $r == 0 ? '#94A3B8' : ($r < $o ? '#B45309' : ($r > $o ? '#2563EB' : '#16A34A'));
                         @endphp
                         <tr>
                             <td class="ps-3">
@@ -116,14 +108,10 @@
                                 @endforeach
                             </td>
                             <td class="text-end">{{ $o }}</td>
-                            <td class="text-end">{{ $r }}</td>
-                            <td class="text-end fw-semibold">{{ $item->pendiente }}</td>
-                            <td>
-                                <span class="badge rounded-pill px-3 py-2" style="background:{{ $bgEstado }};color:{{ $colorEstado }};font-weight:500;">{{ $textoEstado }}</span>
-                            </td>
+                            <td class="text-end fw-semibold" style="color:{{ $colorRecibido }};">{{ $r }}</td>
                             <td class="text-end pe-3">
                                 <button type="button" class="btn btn-sm btn-ds-primary text-white btn-registrar-lote" data-item="{{ $item->id }}">
-                                    <i class="bi bi-plus-lg"></i> Registrar lote
+                                    <i class="bi bi-plus-lg"></i> {{ $item->lotes->isEmpty() ? 'Registrar lote' : 'Otro lote' }}
                                 </button>
                             </td>
                         </tr>
@@ -145,7 +133,7 @@
                 <div>
                     <div class="small fw-bold text-primary text-uppercase mb-1" style="letter-spacing:.08em;">Recepción {{ $orden->codigo }}</div>
                     <h4 class="fw-bold mb-1" id="tituloPanelLote">Registrar lote</h4>
-                    <p class="text-muted small mb-0" id="rec-resumen">Ordenado y pendiente del producto.</p>
+                    <p class="text-muted small mb-0" id="rec-resumen">Cantidad pedida del producto.</p>
                 </div>
                 <button type="button" class="btn-close" data-bs-dismiss="offcanvas" aria-label="Cerrar"></button>
             </div>
@@ -211,7 +199,8 @@
                               placeholder="Estado del producto, diferencias con lo pedido, etc.">{{ old('observacion') }}</textarea>
                     <div class="form-text text-warning-emphasis d-none" id="rec-obs-aviso">
                         <i class="bi bi-exclamation-triangle me-1"></i>
-                        La cantidad es distinta de la pendiente: explica el motivo. El lote se registra igual con lo recibido.
+                        La cantidad es distinta de la pedida: explica el motivo. Si es parte de un envío dividido por vencimientos, indícalo
+                        (ej.: lote 1 de 2). El lote se registra igual con lo recibido.
                     </div>
                 </div>
             </div>
@@ -242,25 +231,17 @@
                     <div class="modal-body">
                         <p>La orden <strong>{{ $orden->codigo }}</strong> pasará a <strong>Recibida</strong> y ya no podrás registrar más lotes en ella.</p>
 
-                        @if ($pendientes->isNotEmpty())
-                            <div class="alert alert-warning small">
-                                <div class="fw-semibold mb-1">Estos productos no se recibieron completos:</div>
-                                <ul class="mb-0 ps-3">
-                                    @foreach ($pendientes as $p)
-                                        <li>{{ $p->producto->nombre ?? '-' }}: faltan {{ $p->pendiente }} de {{ $p->cantidad }}</li>
-                                    @endforeach
-                                </ul>
-                            </div>
-                        @endif
+                        <div class="alert alert-info small">
+                            <i class="bi bi-info-circle me-1"></i>
+                            Si después llega mercadería de esta orden, regístrala con un <strong>movimiento de entrada</strong> sobre el lote correspondiente.
+                        </div>
 
                         <label for="observacion_recepcion" class="form-label fw-semibold">
-                            Observación de cierre
-                            @if ($pendientes->isNotEmpty()) <span class="text-danger">*</span> @else <span class="text-muted fw-normal">(opcional)</span> @endif
+                            Observación de cierre <span class="text-muted fw-normal">(opcional)</span>
                         </label>
                         <textarea name="observacion_recepcion" id="observacion_recepcion" rows="3" maxlength="500"
                                   class="form-control @error('observacion_recepcion') is-invalid @enderror"
-                                  @required($pendientes->isNotEmpty())
-                                  placeholder="Ej.: el proveedor entregará el resto la próxima semana.">{{ old('observacion_recepcion') }}</textarea>
+                                  placeholder="Ej.: recepción conforme.">{{ old('observacion_recepcion') }}</textarea>
                         @error('observacion_recepcion')
                             <div class="invalid-feedback">{{ $message }}</div>
                         @enderror
@@ -299,7 +280,7 @@
                 const d = items[c.item.value];
                 if (!d) return;
 
-                const difiere = c.cantidad.value !== '' && Number(c.cantidad.value) !== d.pendiente;
+                const difiere = c.cantidad.value !== '' && Number(c.cantidad.value) !== d.ordenado;
                 c.obs.required = difiere;
                 c.obsAst.classList.toggle('d-none', !difiere);
                 c.obsAviso.classList.toggle('d-none', !difiere);
@@ -312,14 +293,15 @@
                 c.item.value = id;
                 c.producto.value = d.producto;
                 c.unidad.textContent = d.unidad || 'unidades';
-                c.resumen.textContent = 'Ordenado: ' + d.ordenado + ' · Recibido: ' + d.recibido + ' · Pendiente: ' + d.pendiente;
+                c.resumen.textContent = 'Pedido: ' + d.ordenado + ' · Recibido hasta ahora: ' + d.recibido;
 
                 c.vence.required = d.vence;
                 c.bloqueVence.classList.toggle('d-none', !d.vence);
                 c.sinVence.classList.toggle('d-none', d.vence);
 
                 if (!conservarValores) {
-                    c.cantidad.value = d.pendiente > 0 ? d.pendiente : '';
+                    // El primer lote viene con la cantidad pedida; los siguientes los escribe bodega
+                    c.cantidad.value = d.recibido === 0 ? d.ordenado : '';
                     c.numero.value = '';
                     c.vence.value = '';
                     c.obs.value = '';

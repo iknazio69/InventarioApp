@@ -15,9 +15,6 @@
             </p>
         </div>
 
-        <a href="{{ route('ordenes-compra.show', $orden) }}" class="btn btn-outline-secondary">
-            <i class="bi bi-arrow-left me-1"></i> Volver al detalle
-        </a>
     </div>
 
     @if ($orden->estado === 'rechazada')

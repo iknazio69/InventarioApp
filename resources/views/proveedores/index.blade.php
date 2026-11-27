@@ -1,3 +1,4 @@
+
 <x-app-layout>
     <x-slot name="header">
         Proveedores
@@ -305,22 +306,24 @@
                     <div class="row g-3 mb-3">
                         <div class="col-6">
                             <label for="prov-rut" class="form-label fw-semibold">RUT</label>
-                            <input type="text" id="prov-rut" name="rut"
+                            <input type="text" id="prov-rut" name="rut" data-formato="rut"
                                    class="form-control @error('rut') is-invalid @enderror"
-                                   value="{{ old('rut') }}" placeholder="12.345.678-9" maxlength="20">
+                                   value="{{ old('rut') }}" placeholder="12.345.678-5" maxlength="20">
                             @error('rut')
                                 <div class="invalid-feedback">{{ $message }}</div>
                             @enderror
+                            <div class="form-text">Con dígito verificador, con o sin puntos.</div>
                         </div>
 
                         <div class="col-6">
                             <label for="prov-telefono" class="form-label fw-semibold">Teléfono</label>
-                            <input type="text" id="prov-telefono" name="telefono"
+                            <input type="text" id="prov-telefono" name="telefono" data-formato="telefono" inputmode="tel"
                                    class="form-control @error('telefono') is-invalid @enderror"
                                    value="{{ old('telefono') }}" placeholder="+56 9 1234 5678" maxlength="30">
                             @error('telefono')
                                 <div class="invalid-feedback">{{ $message }}</div>
                             @enderror
+                            <div class="form-text">9 dígitos: celular o fijo con código de área.</div>
                         </div>
                     </div>
 

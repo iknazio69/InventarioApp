@@ -89,18 +89,18 @@ class MovimientoController extends Controller
         ));
     }
 
-
     public function store(Request $request)
     {
         $datos = $request->validate([
             'producto_id' => 'required|exists:productos,id',
             'lote_id' => 'required|exists:lotes,id',
-            'tipo' => 'required|in:salida,ajuste',
+            'tipo' => 'required|in:entrada,salida,ajuste',
             'cantidad' => 'required|integer|min:1',
             'motivo' => 'nullable|string|max:255',
         ]);
 
         DB::transaction(function () use ($datos) {
+
             // Bloquear el lote para evitar modificaciones simultáneas.
             $lote = Lote::whereKey($datos['lote_id'])
                 ->lockForUpdate()
@@ -113,8 +113,12 @@ class MovimientoController extends Controller
                 ]);
             }
 
-            // No permitir movimientos sobre lotes agotados.
-            if ($lote->cantidad <= 0) {
+            // No permitir movimientos sobre lotes agotados,
+            // excepto cuando se trate de una entrada.
+            if (
+                $datos['tipo'] !== 'entrada'
+                && $lote->cantidad <= 0
+            ) {
                 throw ValidationException::withMessages([
                     'lote_id' => 'Este lote está agotado. Selecciona otro lote con stock disponible.',
                 ]);
@@ -141,9 +145,19 @@ class MovimientoController extends Controller
             ]);
 
             // Actualizar el stock del lote.
-            if ($datos['tipo'] === 'salida') {
+            if ($datos['tipo'] === 'entrada') {
+
+                // Sumar al stock disponible y al total ingresado del lote.
+                $lote->increment('cantidad', $datos['cantidad']);
+
+                $lote->increment('cantidad_inicial', $datos['cantidad']);
+
+            } elseif ($datos['tipo'] === 'salida') {
+
                 $lote->decrement('cantidad', $datos['cantidad']);
+
             } else {
+
                 // El ajuste establece el stock final del lote.
                 $lote->update([
                     'cantidad' => $datos['cantidad'],

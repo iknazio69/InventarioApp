@@ -27,7 +27,7 @@
             <label class="form-label small">Precio unitario</label>
             <div class="input-group">
                 <span class="input-group-text">$</span>
-                <input type="number" name="precios[]" class="form-control input-precio" min="0" step="0.01" value="{{ $precio }}" placeholder="0">
+                <input type="number" name="precios[]" class="form-control input-precio" min="0" step="1" value="{{ $precio }}" placeholder="0">
             </div>
         </div>
     </div>
