@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\OrdenCompra;
 use App\Services\RegistroDeLotes;
+use App\Services\Avisos;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
@@ -87,6 +88,15 @@ class RecepcionController extends Controller
             'recibida_at' => now(),
             'observacion_recepcion' => $request->observacion_recepcion,
         ]);
+
+        Avisos::enviar([
+            'titulo' => 'Orden recibida',
+            'mensaje' => $ordenes_compra->codigo . ' fue recibida por ' . auth()->user()->name
+                . ' (' . $ordenes_compra->lotes()->count() . ' ' . ($ordenes_compra->lotes()->count() == 1 ? 'lote' : 'lotes') . ').',
+            'url' => route('ordenes-compra.show', $ordenes_compra, false),
+            'icono' => 'bi-box-seam',
+            'color' => '#0F766E',
+        ], ['admin'], $ordenes_compra->user, auth()->id());
 
         return redirect()->route('ordenes-compra.show', $ordenes_compra)
             ->with('success', 'Recepción finalizada. La orden quedó como recibida.');

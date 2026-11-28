@@ -6,6 +6,7 @@ use App\Models\Movimiento;
 use App\Models\Producto;
 use App\Models\Lote;
 use App\Models\Recepcion;
+use App\Services\Avisos;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -91,82 +92,60 @@ class MovimientoController extends Controller
 
     public function store(Request $request)
     {
-        $datos = $request->validate([
+        $request->validate([
             'producto_id' => 'required|exists:productos,id',
-            'lote_id' => 'required|exists:lotes,id',
+            'lote_id' => 'nullable|exists:lotes,id',
             'tipo' => 'required|in:entrada,salida,ajuste',
             'cantidad' => 'required|integer|min:1',
             'motivo' => 'nullable|string|max:255',
         ]);
 
-        DB::transaction(function () use ($datos) {
+        if ($request->lote_id) {
+            $lote = Lote::find($request->lote_id);
 
-            // Bloquear el lote para evitar modificaciones simultáneas.
-            $lote = Lote::whereKey($datos['lote_id'])
-                ->lockForUpdate()
-                ->firstOrFail();
-
-            // Verificar que el lote corresponda al producto.
-            if ($lote->producto_id != $datos['producto_id']) {
-                throw ValidationException::withMessages([
-                    'lote_id' => 'El lote seleccionado no corresponde al producto elegido.',
-                ]);
+            if ($lote->producto_id != $request->producto_id) {
+                return back()->withInput()->withErrors(['lote_id' => 'El lote seleccionado no corresponde al producto elegido.']);
             }
 
-            // No permitir movimientos sobre lotes agotados,
-            // excepto cuando se trate de una entrada.
-            if (
-                $datos['tipo'] !== 'entrada'
-                && $lote->cantidad <= 0
-            ) {
-                throw ValidationException::withMessages([
-                    'lote_id' => 'Este lote está agotado. Selecciona otro lote con stock disponible.',
-                ]);
+            if ($lote->cantidad <= 0) {
+                return back()->withInput()->withErrors(['lote_id' => 'Este lote está agotado. Registra la mercadería nueva como un lote nuevo en Lotes → Nuevo lote manual.']);
             }
 
-            // Validar que la salida no supere las existencias.
-            if (
-                $datos['tipo'] === 'salida'
-                && $datos['cantidad'] > $lote->cantidad
-            ) {
-                throw ValidationException::withMessages([
-                    'cantidad' => "Stock insuficiente. El lote solo tiene {$lote->cantidad} unidades disponibles.",
-                ]);
+            if ($request->tipo === 'salida' && $request->cantidad > $lote->cantidad) {
+                return back()->withInput()->withErrors(['cantidad' => "Stock insuficiente. El lote solo tiene {$lote->cantidad} unidades disponibles."]);
             }
+        }
 
-            // Registrar el movimiento.
+        $producto = Producto::findOrFail($request->producto_id);
+        $stockAntes = (int) $producto->lotes()->sum('cantidad');
+
+        DB::transaction(function () use ($request) {
             Movimiento::create([
-                'producto_id' => $datos['producto_id'],
-                'lote_id' => $lote->id,
+                'producto_id' => $request->producto_id,
+                'lote_id' => $request->lote_id,
                 'user_id' => auth()->id(),
-                'tipo' => $datos['tipo'],
-                'cantidad' => $datos['cantidad'],
-                'motivo' => $datos['motivo'] ?? null,
+                'tipo' => $request->tipo,
+                'cantidad' => $request->cantidad,
+                'motivo' => $request->motivo,
             ]);
 
-            // Actualizar el stock del lote.
-            if ($datos['tipo'] === 'entrada') {
+            if ($request->lote_id) {
+                $lote = Lote::find($request->lote_id);
 
-                // Sumar al stock disponible y al total ingresado del lote.
-                $lote->increment('cantidad', $datos['cantidad']);
-
-                $lote->increment('cantidad_inicial', $datos['cantidad']);
-
-            } elseif ($datos['tipo'] === 'salida') {
-
-                $lote->decrement('cantidad', $datos['cantidad']);
-
-            } else {
-
-                // El ajuste establece el stock final del lote.
-                $lote->update([
-                    'cantidad' => $datos['cantidad'],
-                ]);
+                if ($request->tipo === 'entrada') {
+                    $lote->increment('cantidad', $request->cantidad, [
+                        'cantidad_inicial' => $lote->cantidad_inicial + $request->cantidad,
+                    ]);
+                } elseif ($request->tipo === 'salida') {
+                    $lote->decrement('cantidad', $request->cantidad);
+                } else {
+                    $lote->update(['cantidad' => $request->cantidad]);
+                }
             }
         });
 
-        return redirect()
-            ->route('movimientos.index')
-            ->with('success', 'Movimiento registrado correctamente.');
+        Avisos::stockBajo($producto, $stockAntes, (int) $producto->lotes()->sum('cantidad'));
+
+        return redirect()->route('movimientos.index')->with('success', 'Movimiento registrado correctamente.');
     }
 }

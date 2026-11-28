@@ -3,6 +3,7 @@
 namespace App\Listeners;
 
 use App\Models\Bitacora;
+use App\Services\Avisos;
 use Illuminate\Auth\Events\Failed;
 use Illuminate\Auth\Events\Lockout;
 use Illuminate\Auth\Events\Login;
@@ -45,9 +46,22 @@ class RegistrarAccesos
 
     public function alBloquear(Lockout $evento): void
     {
+        $correo = $evento->request->input('email');
+        $ip = $evento->request->ip();
+
         Bitacora::registrar('bloqueo', 'Acceso bloqueado temporalmente por demasiados intentos', [
-            'correo' => $evento->request->input('email'),
+            'correo' => $correo,
         ]);
+
+        // Un aviso por correo e IP cada hora, aunque sigan intentando
+        Avisos::enviar([
+            'clave' => 'bloqueo:' . md5(strtolower((string) $correo) . '|' . $ip) . ':' . now()->format('YmdH'),
+            'titulo' => 'Acceso bloqueado por intentos fallidos',
+            'mensaje' => 'Se bloqueó temporalmente el correo ' . $correo . ' (IP ' . $ip . ') tras varios intentos fallidos.',
+            'url' => route('auditoria.accesos', ['evento' => 'bloqueo'], false),
+            'icono' => 'bi-shield-exclamation',
+            'color' => '#DC2626',
+        ], ['admin', 'auditor']);
     }
 
     private function datos($usuario): array

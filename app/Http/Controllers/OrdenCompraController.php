@@ -2,17 +2,17 @@
 
 namespace App\Http\Controllers;
 
-
-
+use App\Models\Bitacora;
 use App\Models\OrdenCompra;
 use App\Models\OrdenCompraItem;
 use App\Models\Producto;
 use App\Models\Proveedor;
-use App\Models\Bitacora;
+use App\Services\Avisos;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 
 class OrdenCompraController extends Controller
 {
@@ -26,19 +26,16 @@ class OrdenCompraController extends Controller
 
         $ordenes = $query->latest()->paginate(10)->withQueryString();
 
+        // El alias no puede llamarse "total": el modelo tiene un accesor con ese nombre
         $conteos = OrdenCompra::selectRaw('estado, COUNT(*) as cantidad')
             ->groupBy('estado')
             ->pluck('cantidad', 'estado');
 
+        // Para el panel "Nueva orden de compra"
         $proveedores = Proveedor::orderBy('nombre')->get();
         $productos = Producto::where('activo', true)->orderBy('nombre')->get();
 
-        return view('ordenes-compra.index', compact(
-            'ordenes',
-            'conteos',
-            'proveedores',
-            'productos'
-        ));
+        return view('ordenes-compra.index', compact('ordenes', 'conteos', 'proveedores', 'productos'));
     }
 
     public function store(Request $request)
@@ -47,7 +44,7 @@ class OrdenCompraController extends Controller
 
         $enRevision = $request->input('accion') === 'revision';
 
-        DB::transaction(function () use ($request, $enRevision) {
+        $orden = DB::transaction(function () use ($request, $enRevision) {
             $orden = OrdenCompra::create([
                 'proveedor_id' => $request->proveedor_id,
                 'user_id' => auth()->id(),
@@ -58,31 +55,25 @@ class OrdenCompraController extends Controller
             ]);
 
             $this->guardarItems($orden, $request);
+
+            return $orden;
         });
+
+        if ($enRevision) {
+            $this->avisarRevision($orden);
+        }
 
         return redirect()->route('ordenes-compra.index')->with(
             'success',
-            $enRevision
-                ? 'Orden enviada a revisión del administrador.'
-                : 'Orden guardada como borrador.'
+            $enRevision ? 'Orden enviada a revisión del administrador.' : 'Orden guardada como borrador.'
         );
     }
 
     public function show(OrdenCompra $ordenes_compra)
     {
-        $ordenes_compra->load([
-            'proveedor',
-            'items.producto',
-            'items.lotes',
-            'user',
-            'revisor',
-            'receptor',
-            'lotes.producto',
-        ]);
+        $ordenes_compra->load(['proveedor', 'items.producto', 'items.lotes', 'user', 'revisor', 'receptor', 'lotes.producto']);
 
-        return view('ordenes-compra.show', [
-            'orden' => $ordenes_compra
-        ]);
+        return view('ordenes-compra.show', ['orden' => $ordenes_compra]);
     }
 
     public function edit(OrdenCompra $ordenes_compra)
@@ -93,6 +84,7 @@ class OrdenCompraController extends Controller
 
         $ordenes_compra->load('items');
 
+        // Productos activos, más los que ya están en la orden aunque se hayan desactivado
         $productos = Producto::where('activo', true)
             ->orWhereIn('id', $ordenes_compra->items->pluck('producto_id'))
             ->orderBy('nombre')
@@ -114,56 +106,40 @@ class OrdenCompraController extends Controller
         $this->validar($request);
 
         $enRevision = $request->input('accion') === 'revision';
-
-        // Guardar el estado anterior de los productos
         $antes = $this->resumenItems($ordenes_compra);
 
         DB::transaction(function () use ($request, $ordenes_compra, $enRevision) {
-
             $ordenes_compra->items()->delete();
-
             $this->guardarItems($ordenes_compra, $request);
 
             $ordenes_compra->update([
                 'proveedor_id' => $request->proveedor_id,
                 'fecha' => $request->fecha,
                 'notas' => $request->notas,
-                'estado' => $enRevision
-                    ? 'en_revision'
-                    : $ordenes_compra->estado,
-                'enviada_revision_at' => $enRevision
-                    ? now()
-                    : $ordenes_compra->enviada_revision_at,
+                'estado' => $enRevision ? 'en_revision' : $ordenes_compra->estado,
+                'enviada_revision_at' => $enRevision ? now() : $ordenes_compra->enviada_revision_at,
             ]);
         });
 
-        // Obtener el nuevo estado de los productos
         $despues = $this->resumenItems($ordenes_compra);
 
-        // Registrar solamente si hubo cambios en los productos
         if ($antes !== $despues) {
-            Bitacora::registrar(
-                'modificado',
-                'modificó los productos de la orden de compra «' . $ordenes_compra->codigo . '»',
-                [
-                    'modulo' => 'Órdenes de compra',
-                    'entidad_tipo' => OrdenCompra::class,
-                    'entidad_id' => $ordenes_compra->id,
-                    'antes' => [
-                        'productos' => $antes
-                    ],
-                    'despues' => [
-                        'productos' => $despues
-                    ],
-                ]
-            );
+            Bitacora::registrar('modificado', 'modificó los productos de la orden de compra «' . $ordenes_compra->codigo . '»', [
+                'modulo' => 'Órdenes de compra',
+                'entidad_tipo' => OrdenCompra::class,
+                'entidad_id' => $ordenes_compra->id,
+                'antes' => ['productos' => $antes],
+                'despues' => ['productos' => $despues],
+            ]);
+        }
+
+        if ($enRevision) {
+            $this->avisarRevision($ordenes_compra);
         }
 
         return redirect()->route('ordenes-compra.show', $ordenes_compra)->with(
             'success',
-            $enRevision
-                ? 'Orden enviada a revisión del administrador.'
-                : 'Cambios guardados.'
+            $enRevision ? 'Orden enviada a revisión del administrador.' : 'Cambios guardados.'
         );
     }
 
@@ -176,8 +152,7 @@ class OrdenCompraController extends Controller
 
         $ordenes_compra->delete();
 
-        return redirect()->route('ordenes-compra.index')
-            ->with('success', 'Orden de compra eliminada.');
+        return redirect()->route('ordenes-compra.index')->with('success', 'Orden de compra eliminada.');
     }
 
     // ---------- Flujo de revisión ----------
@@ -197,6 +172,8 @@ class OrdenCompraController extends Controller
             'enviada_revision_at' => now(),
         ]);
 
+        $this->avisarRevision($ordenes_compra);
+
         return redirect()->route('ordenes-compra.show', $ordenes_compra)
             ->with('success', 'Orden enviada a revisión del administrador.');
     }
@@ -213,6 +190,14 @@ class OrdenCompraController extends Controller
             'revisada_at' => now(),
             'motivo_rechazo' => null,
         ]);
+
+        Avisos::enviar([
+            'titulo' => 'Orden aprobada',
+            'mensaje' => $ordenes_compra->codigo . ' fue aprobada por ' . auth()->user()->name . '. Ya puedes descargarla y enviarla al proveedor.',
+            'url' => route('ordenes-compra.show', $ordenes_compra, false),
+            'icono' => 'bi-check-circle',
+            'color' => '#16A34A',
+        ], [], $ordenes_compra->user, auth()->id());
 
         return redirect()->route('ordenes-compra.show', $ordenes_compra)
             ->with('success', 'Orden aprobada. Ya se puede descargar en PDF.');
@@ -239,6 +224,14 @@ class OrdenCompraController extends Controller
             'revisada_at' => now(),
         ]);
 
+        Avisos::enviar([
+            'titulo' => 'Orden rechazada',
+            'mensaje' => $ordenes_compra->codigo . ' fue rechazada por ' . auth()->user()->name . ': ' . Str::limit($request->motivo_rechazo, 120),
+            'url' => route('ordenes-compra.show', $ordenes_compra, false),
+            'icono' => 'bi-x-circle',
+            'color' => '#DC2626',
+        ], [], $ordenes_compra->user, auth()->id());
+
         return redirect()->route('ordenes-compra.show', $ordenes_compra)
             ->with('success', 'Orden rechazada. Vuelve al comprador para que la corrija.');
     }
@@ -249,9 +242,17 @@ class OrdenCompraController extends Controller
             return back()->with('error', 'Solo se puede marcar como enviada una orden aprobada.');
         }
 
-        $ordenes_compra->update([
-            'estado' => 'enviada'
-        ]);
+        $ordenes_compra->update(['estado' => 'enviada']);
+        $ordenes_compra->loadMissing('proveedor');
+
+        Avisos::enviar([
+            'titulo' => 'Orden lista para recibir',
+            'mensaje' => $ordenes_compra->codigo . ' · ' . ($ordenes_compra->proveedor->nombre ?? 'Sin proveedor')
+                . ' fue enviada al proveedor. Regístrala cuando llegue la mercadería.',
+            'url' => route('ordenes-compra.recepcion', $ordenes_compra, false),
+            'icono' => 'bi-truck',
+            'color' => '#B45309',
+        ], ['bodega'], null, auth()->id());
 
         return redirect()->route('ordenes-compra.show', $ordenes_compra)
             ->with('success', 'Orden marcada como enviada al proveedor.');
@@ -259,42 +260,26 @@ class OrdenCompraController extends Controller
 
     public function descargar(OrdenCompra $ordenes_compra)
     {
-        if (
-            ! in_array($ordenes_compra->estado, ['aprobada', 'enviada', 'recibida'])
-            || $ordenes_compra->esManual()
-        ) {
+        if (! in_array($ordenes_compra->estado, ['aprobada', 'enviada', 'recibida']) || $ordenes_compra->esManual()) {
             return redirect()->route('ordenes-compra.show', $ordenes_compra)
                 ->with('error', 'El PDF solo está disponible para órdenes de compra aprobadas.');
         }
 
-        $ordenes_compra->load([
-            'proveedor',
-            'items.producto',
-            'user',
-            'revisor'
-        ]);
+        $ordenes_compra->load(['proveedor', 'items.producto', 'user', 'revisor']);
 
-        return Pdf::loadView('ordenes-compra.pdf', [
-            'orden' => $ordenes_compra
-        ])
+        return Pdf::loadView('ordenes-compra.pdf', ['orden' => $ordenes_compra])
             ->setPaper('a4')
             ->download('orden_compra_' . $ordenes_compra->codigo . '.pdf');
     }
 
-    // ---------- Descarga de documento de respaldo ----------
-
     public function documento(OrdenCompra $ordenes_compra)
     {
         abort_unless(
-            $ordenes_compra->documento_respaldo
-            && Storage::disk('local')->exists($ordenes_compra->documento_respaldo),
+            $ordenes_compra->documento_respaldo && Storage::disk('local')->exists($ordenes_compra->documento_respaldo),
             404
         );
 
-        $extension = pathinfo(
-            $ordenes_compra->documento_respaldo,
-            PATHINFO_EXTENSION
-        );
+        $extension = pathinfo($ordenes_compra->documento_respaldo, PATHINFO_EXTENSION);
 
         return Storage::disk('local')->download(
             $ordenes_compra->documento_respaldo,
@@ -302,7 +287,21 @@ class OrdenCompraController extends Controller
         );
     }
 
-    // ---------- Métodos de apoyo ----------
+    // ---------- Apoyo ----------
+
+    private function avisarRevision(OrdenCompra $orden): void
+    {
+        $orden->loadMissing('proveedor');
+
+        Avisos::enviar([
+            'titulo' => 'Orden pendiente de revisión',
+            'mensaje' => $orden->codigo . ' · ' . ($orden->proveedor->nombre ?? 'Sin proveedor')
+                . ' · enviada por ' . auth()->user()->name . '.',
+            'url' => route('ordenes-compra.show', $orden, false),
+            'icono' => 'bi-hourglass-split',
+            'color' => '#2563EB',
+        ], ['admin'], null, auth()->id());
+    }
 
     private function validar(Request $request): void
     {
@@ -333,16 +332,9 @@ class OrdenCompraController extends Controller
 
     private function resumenItems(OrdenCompra $orden): string
     {
-        return $orden->items()
-            ->with('producto')
-            ->get()
-            ->map(fn ($i) =>
-                ($i->producto->nombre ?? '#' . $i->producto_id)
-                . ' × ' . $i->cantidad
-                . ($i->precio_unitario !== null
-                    ? ' a $' . number_format($i->precio_unitario, 0, ',', '.')
-                    : '')
-            )
+        return $orden->items()->with('producto')->get()
+            ->map(fn ($i) => ($i->producto->nombre ?? '#' . $i->producto_id) . ' × ' . $i->cantidad
+                . ($i->precio_unitario !== null ? ' a $' . number_format($i->precio_unitario, 0, ',', '.') : ''))
             ->sort()
             ->implode(' · ');
     }

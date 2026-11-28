@@ -28,8 +28,18 @@ class LoginRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'email' => ['required', 'string', 'email'],
+            'email' => ['required', 'string', 'email', 'lowercase'],
             'password' => ['required', 'string'],
+        ];
+    }
+
+    public function messages(): array
+    {
+        return [
+            'email.required' => 'Ingresa tu correo.',
+            'email.email' => 'Ingresa un correo válido.',
+            'email.lowercase' => 'El correo debe escribirse en minúsculas.',
+            'password.required' => 'Ingresa tu contraseña.',
         ];
     }
 

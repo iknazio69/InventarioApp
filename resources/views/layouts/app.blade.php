@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="{{ str_replace('_', '-', app()->getLocale()) }}">
     <head>
@@ -106,6 +107,9 @@
             }
             .btn-ds-primary:hover { background: #2563EB; border-color: #2563EB; color: #fff; }
 
+            .ds-notif:hover { background: #F8FAFC; }
+            .ds-notif-nueva { background: #F0F7FF; }
+
             @media (max-width: 768px) {
                 .ds-sidebar { transform: translateX(-100%); transition: transform .2s ease; }
                 .ds-sidebar.open { transform: translateX(0); }
@@ -128,7 +132,37 @@
                     </div>
 
                     <div class="d-flex align-items-center gap-3">
-                        <i class="bi bi-bell text-muted fs-5"></i>
+                        @php
+                            $noLeidas = $noLeidas ?? 0;
+                            $notificacionesRecientes = $notificacionesRecientes ?? collect();
+                        @endphp
+                        <div class="dropdown" id="dsCampana">
+                            <button type="button" class="btn border-0 bg-transparent position-relative text-muted px-2"
+                                    data-bs-toggle="dropdown" aria-expanded="false" aria-label="Notificaciones">
+                                <i class="bi bi-bell fs-5"></i>
+                                <span id="dsBadge"
+                                      class="position-absolute top-0 start-100 translate-middle badge rounded-pill bg-danger {{ $noLeidas > 0 ? '' : 'd-none' }}"
+                                      style="font-size:.62rem;">{{ $noLeidas > 99 ? '99+' : $noLeidas }}</span>
+                            </button>
+
+                            <div class="dropdown-menu dropdown-menu-end p-0 shadow" style="width:min(380px,92vw);">
+                                <div class="d-flex justify-content-between align-items-center px-3 py-2 border-bottom">
+                                    <span class="fw-semibold">Notificaciones</span>
+                                    <form method="POST" action="{{ route('notificaciones.leer-todas') }}">
+                                        @csrf
+                                        <button type="submit" class="btn btn-link btn-sm p-0 text-decoration-none">Marcar todas como leídas</button>
+                                    </form>
+                                </div>
+
+                                <div id="dsListaNotif" style="max-height:380px;overflow-y:auto;">
+                                    @include('layouts._notificaciones-lista', ['notificaciones' => $notificacionesRecientes])
+                                </div>
+
+                                <a href="{{ route('notificaciones.index') }}" class="d-block text-center small py-2 text-decoration-none border-top">
+                                    Ver todas
+                                </a>
+                            </div>
+                        </div>
                         <div class="dropdown">
                             <button class="btn d-flex align-items-center gap-2 border-0 bg-transparent" data-bs-toggle="dropdown">
                                 <div class="rounded-circle d-flex align-items-center justify-content-center text-white fw-bold" style="width:36px;height:36px;background:linear-gradient(135deg, var(--ds-blue), var(--ds-teal));">
@@ -160,5 +194,35 @@
                 </main>
             </div>
         </div>
+
+        <script>
+            document.addEventListener('DOMContentLoaded', function () {
+                const campana = document.getElementById('dsCampana');
+                if (!campana) return;
+
+                const badge = document.getElementById('dsBadge');
+                const lista = document.getElementById('dsListaNotif');
+                const url = @json(route('notificaciones.resumen', [], false));
+
+                async function actualizar(conLista) {
+                    try {
+                        const r = await fetch(url + (conLista ? '?lista=1' : ''), {
+                            headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                            credentials: 'same-origin'
+                        });
+                        if (!r.ok) return;
+
+                        const datos = await r.json();
+                        badge.textContent = datos.total > 99 ? '99+' : datos.total;
+                        badge.classList.toggle('d-none', datos.total === 0);
+                        if (datos.html !== undefined) lista.innerHTML = datos.html;
+                    } catch (e) { /* sin conexión o sesión vencida: se reintenta luego */ }
+                }
+
+                // La lista se refresca al abrir la campana; el contador, cada minuto
+                campana.addEventListener('show.bs.dropdown', function () { actualizar(true); });
+                setInterval(function () { if (!document.hidden) actualizar(false); }, 60000);
+            });
+        </script>
     </body>
 </html>

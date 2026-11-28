@@ -9,6 +9,7 @@
     <link rel="preconnect" href="https://fonts.bunny.net">
     <link href="https://fonts.bunny.net/css?family=figtree:400,500,600,700,800&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
+    <script src="{{ asset('js/chile.js') }}" defer></script>
 
     <style>
         :root {
@@ -346,9 +347,9 @@
 
                     <div class="field">
                         <i class="bi bi-envelope lead-icon"></i>
-                        <input id="email" type="email" name="email" value="{{ old('email') }}"
-                               placeholder="Correo electrónico" required autofocus
-                               autocomplete="username" aria-label="Correo electrónico">
+                        <input id="email" type="email" name="email" value="{{ old('email') }}" data-formato="correo"
+                               class="form-control" required autofocus autocomplete="username"
+                               autocapitalize="none" autocorrect="off" spellcheck="false" inputmode="email">
                     </div>
 
                     <div class="field">

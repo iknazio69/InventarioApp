@@ -26,9 +26,11 @@ class UserController extends Controller
     {
         $request->validate([
             'name' => 'required|string|max:255',
-            'email' => 'required|email|unique:users,email',
+            'email' => 'required|email|lowercase|unique:users,email',
             'password' => 'required|string|min:8|confirmed',
             'role' => 'required|exists:roles,name',
+        ], [
+            'email.lowercase' => 'El correo debe escribirse en minúsculas.',
         ]);
 
         $user = User::create([
@@ -65,9 +67,11 @@ class UserController extends Controller
     {
         $request->validate([
             'name' => 'required|string|max:255',
-            'email' => 'required|email|unique:users,email,' . $usuario->id,
+            'email' => 'required|email|lowercase|unique:users,email,' . $usuario->id,
             'password' => 'nullable|string|min:8|confirmed',
             'role' => 'required|exists:roles,name',
+        ], [
+            'email.lowercase' => 'El correo debe escribirse en minúsculas.',
         ]);
 
         $usuario->update([

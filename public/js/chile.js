@@ -48,6 +48,9 @@
             if (tipo === 'telefono' && !telefonoNacional(valor)) {
                 mensaje = 'Teléfono no válido. Debe tener 9 dígitos, ej.: +56 9 1234 5678';
             }
+            if (tipo === 'correo' && valor !== valor.toLowerCase()) {
+                mensaje = 'El correo debe escribirse en minúsculas.';
+            }
         }
 
         input.setCustomValidity(mensaje);
