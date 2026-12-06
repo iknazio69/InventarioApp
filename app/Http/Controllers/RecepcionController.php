@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers;
 
+use App\Rules\NumeroDeLoteDisponible;
+use Illuminate\Support\Str;
 use App\Models\OrdenCompra;
 use App\Services\RegistroDeLotes;
 use App\Services\Avisos;
@@ -22,6 +24,7 @@ class RecepcionController extends Controller
         return view('ordenes-compra.recepcion', [
             'orden' => $ordenes_compra,
             'lotesRegistrados' => $ordenes_compra->items->sum(fn ($i) => $i->lotes->count()),
+            'sinLote' => $ordenes_compra->items->filter(fn ($i) => $i->lotes->isEmpty()),
         ]);
     }
 
@@ -36,22 +39,36 @@ class RecepcionController extends Controller
                 Rule::exists('ordenes_compra_items', 'id')->where('orden_compra_id', $ordenes_compra->id)],
         ]);
 
-        $item = $ordenes_compra->items()->with('producto')->findOrFail($request->orden_compra_item_id);
+        $item = $ordenes_compra->items()->with(['producto', 'lotes'])->findOrFail($request->orden_compra_item_id);
+
+        if (! ($item->producto->activo ?? false)) {
+            return back()->withInput()->withErrors([
+                'orden_compra_item_id' => 'El producto «' . ($item->producto->nombre ?? '-') . '» está desactivado. Reactívalo en Productos para poder recibirlo.',
+            ]);
+        }
+
+        $request->merge(['numero_lote' => Str::upper(trim((string) $request->numero_lote))]);
+
         $ordenado = (int) $item->cantidad;
         $vence = (bool) ($item->producto->requiere_vencimiento ?? true);
+        $total = $item->recibido + (int) $request->cantidad;
+        $requiereObservacion = $request->filled('cantidad') && $total !== $ordenado;
+
+        $mensajeObservacion = $total > $ordenado
+            ? "Con este lote el total recibido ({$total}) supera lo pedido ({$ordenado}): explica el motivo."
+            : "Con este lote el total recibido es {$total} de {$ordenado}: explica la diferencia (por ejemplo, si el resto llega en otro lote por vencimiento).";
 
         $request->validate([
             'cantidad' => 'required|integer|min:1',
-            'numero_lote' => ['required', 'string', 'max:255',
-                Rule::unique('lotes', 'numero_lote')->where('producto_id', $item->producto_id)],
-            'fecha_vencimiento' => [$vence ? 'required' : 'nullable', 'date', 'after_or_equal:today'],
-            // Si lo recibido es distinto de lo pedido, hay que explicarlo
-            'observacion' => [(int) $request->cantidad !== $ordenado ? 'required' : 'nullable', 'string', 'max:500'],
+            'numero_lote' => ['required', 'string', 'max:255', new NumeroDeLoteDisponible($ordenes_compra->id, $item->producto_id)],
+            'fecha_vencimiento' => [$vence ? 'required' : 'nullable', 'date', 'after_or_equal:today',
+                'before_or_equal:' . now()->addYears(10)->toDateString()],
+            'observacion' => [$requiereObservacion ? 'required' : 'nullable', 'string', 'max:500'],
         ], [
-            'numero_lote.unique' => 'Ya existe un lote con ese número para este producto.',
             'fecha_vencimiento.required' => 'Este producto vence: indica la fecha de vencimiento.',
             'fecha_vencimiento.after_or_equal' => 'La fecha de vencimiento no puede ser anterior a hoy.',
-            'observacion.required' => "La cantidad recibida es distinta de la pedida ({$ordenado}): indica el motivo en la observación.",
+            'fecha_vencimiento.before_or_equal' => 'La fecha de vencimiento parece incorrecta (más de 10 años). Revisa el año.',
+            'observacion.required' => $mensajeObservacion,
         ]);
 
         DB::transaction(function () use ($registro, $ordenes_compra, $item, $request, $vence) {
@@ -78,8 +95,14 @@ class RecepcionController extends Controller
             return back()->with('error', 'Registra al menos un lote antes de finalizar la recepción.');
         }
 
+        $sinLote = $ordenes_compra->items()->doesntHave('lotes')->with('producto')->get();
+
         $request->validate([
-            'observacion_recepcion' => 'nullable|string|max:500',
+            'observacion_recepcion' => [$sinLote->isNotEmpty() ? 'required' : 'nullable', 'string', 'min:5', 'max:500'],
+        ], [
+            'observacion_recepcion.required' => 'Hay productos sin ningún lote registrado ('
+                . $sinLote->pluck('producto.nombre')->implode(', ') . '): explica qué pasó con ellos.',
+            'observacion_recepcion.min' => 'La observación debe tener al menos 5 caracteres.',
         ]);
 
         $ordenes_compra->update([

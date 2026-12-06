@@ -140,19 +140,6 @@
         </div>
 
         <div class="col-lg-4">
-            <div class="ds-card p-3 mb-3" style="background:#F0FDFA;border-color:#CCFBF1;">
-                <div class="d-flex gap-2">
-                    <i class="bi bi-lightbulb fs-5" style="color:#14B8A6"></i>
-                    <div>
-                        <div class="fw-semibold small mb-1">¿Qué pasa al guardar?</div>
-                        <ul class="small text-muted ps-3 mb-0">
-                            <li>Todo lote tiene una orden de compra: se crea una orden <strong>manual</strong> ya en estado Recibida.</li>
-                            <li>Se registra la entrada en Movimientos, con tu usuario.</li>
-                            <li>El stock del producto aumenta con este lote.</li>
-                        </ul>
-                    </div>
-                </div>
-            </div>
 
             <div class="ds-card p-3">
                 <div class="fw-semibold mb-1">Próximos a vencer</div>

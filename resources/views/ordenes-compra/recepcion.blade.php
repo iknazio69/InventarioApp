@@ -199,8 +199,7 @@
                               placeholder="Estado del producto, diferencias con lo pedido, etc.">{{ old('observacion') }}</textarea>
                     <div class="form-text text-warning-emphasis d-none" id="rec-obs-aviso">
                         <i class="bi bi-exclamation-triangle me-1"></i>
-                        La cantidad es distinta de la pedida: explica el motivo. Si es parte de un envío dividido por vencimientos, indícalo
-                        (ej.: lote 1 de 2). El lote se registra igual con lo recibido.
+                        <span id="rec-obs-aviso-texto"></span>
                     </div>
                 </div>
             </div>
@@ -231,16 +230,30 @@
                     <div class="modal-body">
                         <p>La orden <strong>{{ $orden->codigo }}</strong> pasará a <strong>Recibida</strong> y ya no podrás registrar más lotes en ella.</p>
 
+                        @if ($sinLote->isNotEmpty())
+                            <div class="alert alert-warning small">
+                                <div class="fw-semibold mb-1">Estos productos no tienen ningún lote registrado:</div>
+                                <ul class="mb-1 ps-3">
+                                    @foreach ($sinLote as $p)
+                                        <li>{{ $p->producto->nombre ?? '-' }} (pedidos: {{ $p->cantidad }})</li>
+                                    @endforeach
+                                </ul>
+                                Sin lote no se podrán registrar entradas por movimiento: si llegan después, tendrían que ingresar como lote manual.
+                            </div>
+                        @endif
+
                         <div class="alert alert-info small">
                             <i class="bi bi-info-circle me-1"></i>
-                            Si después llega mercadería de esta orden, regístrala con un <strong>movimiento de entrada</strong> sobre el lote correspondiente.
+                            Si después llega más mercadería de un producto que ya tiene lote, regístrala con un <strong>movimiento de entrada</strong> sobre ese lote.
                         </div>
 
                         <label for="observacion_recepcion" class="form-label fw-semibold">
-                            Observación de cierre <span class="text-muted fw-normal">(opcional)</span>
+                            Observación de cierre
+                            @if ($sinLote->isNotEmpty()) <span class="text-danger">*</span> @else <span class="text-muted fw-normal">(opcional)</span> @endif
                         </label>
                         <textarea name="observacion_recepcion" id="observacion_recepcion" rows="3" maxlength="500"
                                   class="form-control @error('observacion_recepcion') is-invalid @enderror"
+                                  @required($sinLote->isNotEmpty())
                                   placeholder="Ej.: recepción conforme.">{{ old('observacion_recepcion') }}</textarea>
                         @error('observacion_recepcion')
                             <div class="invalid-feedback">{{ $message }}</div>
@@ -280,10 +293,19 @@
                 const d = items[c.item.value];
                 if (!d) return;
 
-                const difiere = c.cantidad.value !== '' && Number(c.cantidad.value) !== d.ordenado;
+                const hayCantidad = c.cantidad.value !== '';
+                const total = d.recibido + (hayCantidad ? Number(c.cantidad.value) : 0);
+                const difiere = hayCantidad && total !== d.ordenado;
+
                 c.obs.required = difiere;
                 c.obsAst.classList.toggle('d-none', !difiere);
                 c.obsAviso.classList.toggle('d-none', !difiere);
+
+                if (difiere) {
+                    document.getElementById('rec-obs-aviso-texto').textContent = total > d.ordenado
+                        ? 'Con este lote el total recibido (' + total + ') supera lo pedido (' + d.ordenado + '): explica el motivo.'
+                        : 'Con este lote el total recibido es ' + total + ' de ' + d.ordenado + ': explica la diferencia (por ejemplo, si el resto llega en otro lote por vencimiento).';
+                }
             }
 
             function configurar(id, conservarValores) {

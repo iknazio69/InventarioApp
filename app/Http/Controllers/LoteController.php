@@ -6,6 +6,7 @@ use App\Models\Lote;
 use App\Models\OrdenCompra;
 use App\Models\Producto;
 use App\Models\Proveedor;
+use App\Rules\NumeroDeLoteDisponible;
 use App\Services\RegistroDeLotes;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -71,20 +72,22 @@ class LoteController extends Controller
         $producto = Producto::find($request->producto_id);
         $vence = $producto ? (bool) $producto->requiere_vencimiento : true;
 
+        $request->merge(['numero_lote' => \Illuminate\Support\Str::upper(trim((string) $request->numero_lote))]);
+
         $request->validate([
             'producto_id' => 'required|exists:productos,id',
             'cantidad' => 'required|integer|min:1',
-            'numero_lote' => ['required', 'string', 'max:255',
-                Rule::unique('lotes', 'numero_lote')->where('producto_id', $request->producto_id)],
-            'fecha_vencimiento' => [$vence ? 'required' : 'nullable', 'date', 'after_or_equal:today'],
+            'numero_lote' => ['required', 'string', 'max:255', new NumeroDeLoteDisponible()],
+            'fecha_vencimiento' => [$vence ? 'required' : 'nullable', 'date', 'after_or_equal:today',
+                'before_or_equal:' . now()->addYears(10)->toDateString()],
             'motivo' => ['required', Rule::in(array_keys(OrdenCompra::MOTIVOS_MANUALES))],
             'proveedor_id' => 'nullable|exists:proveedores,id',
             'observacion' => [$request->motivo === 'otro' ? 'required' : 'nullable', 'string', 'max:500'],
             'documento' => 'nullable|file|mimes:pdf,jpg,jpeg,png|max:4096',
         ], [
-            'numero_lote.unique' => 'Ya existe un lote con ese número para este producto.',
             'fecha_vencimiento.required' => 'Este producto vence: indica la fecha de vencimiento.',
             'fecha_vencimiento.after_or_equal' => 'La fecha de vencimiento no puede ser anterior a hoy.',
+            'fecha_vencimiento.before_or_equal' => 'La fecha de vencimiento parece incorrecta (más de 10 años). Revisa el año.',
             'motivo.required' => 'Selecciona el motivo del ingreso.',
             'observacion.required' => 'Con el motivo «Otro» debes explicar el origen en el detalle.',
             'documento.mimes' => 'El documento debe ser PDF, JPG o PNG.',

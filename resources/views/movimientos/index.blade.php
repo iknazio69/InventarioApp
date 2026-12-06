@@ -139,8 +139,8 @@
         <div class="alert alert-info d-flex flex-column flex-sm-row justify-content-between align-items-sm-center gap-2 py-2">
             <span>
                 <i class="bi bi-info-circle me-1"></i>
-                Mostrando movimientos de la recepción
-                <strong>{{ $recepcionFiltro->numero_lote ?? '#' . $recepcionFiltro->id }}</strong>.
+                Mostrando los movimientos de la orden
+                <strong>{{ $recepcionFiltro->codigo }}</strong>.
             </span>
 
             <a href="{{ route('movimientos.index') }}"
@@ -484,22 +484,20 @@
                     <div class="mb-3">
                         <label for="panel_lote_id" class="form-label fw-semibold">
                             Lote
+                            <span class="text-muted fw-normal" id="lote-opcional">(opcional)</span>
+                            <span class="text-danger d-none" id="lote-obligatorio">*</span>
                         </label>
 
                         <select name="lote_id" id="panel_lote_id"
-                                class="form-select @error('lote_id') is-invalid @enderror"
-                                required>
+                                class="form-select @error('lote_id') is-invalid @enderror">
                             <option value="">Selecciona un producto primero</option>
 
                             @foreach ($lotes as $lote)
                                 <option value="{{ $lote->id }}"
                                         data-producto="{{ $lote->producto_id }}"
+                                        data-numero="{{ $lote->numero_lote ?? ('#' . $lote->id) }}"
                                         data-stock="{{ $lote->cantidad }}"
-                                        @selected((string) old('lote_id') === (string) $lote->id)>
-                                    {{ $lote->numero_lote ?? ('Lote #' . $lote->id) }}
-                                    — {{ $lote->producto->nombre ?? 'Producto' }}
-                                    (Stock: {{ $lote->cantidad }})
-                                </option>
+                                        data-vence="{{ $lote->fecha_vencimiento ? \Carbon\Carbon::parse($lote->fecha_vencimiento)->format('Y-m-d') : '' }}"></option>
                             @endforeach
                         </select>
 
@@ -507,8 +505,11 @@
                             <div class="invalid-feedback">{{ $message }}</div>
                         @enderror
 
+                        <div id="aviso-lote" class="d-none"></div>
+
                         <div class="form-text">
-                            Para ingresar mercadería nueva, utiliza Lotes → Registrar lote.
+                            Se listan los lotes del producto con stock. En las salidas se sugiere primero el que vence antes.
+                            Si un lote se agotó, registra la mercadería nueva en Lotes → Nuevo lote manual.
                         </div>
                     </div>
 
@@ -570,114 +571,187 @@
         document.addEventListener('DOMContentLoaded', function () {
             const productoSelect = document.getElementById('panel_producto_id');
             const loteSelect = document.getElementById('panel_lote_id');
-            const cantidadInput = document.getElementById('panel_cantidad');
-            const ayudaCantidad = document.getElementById('panel_ayuda_cantidad');
             const panel = document.getElementById('panelNuevoMovimiento');
-            const form = document.getElementById('formNuevoMovimiento');
+            const aviso = document.getElementById('aviso-lote');
 
-            if (!productoSelect || !loteSelect || !panel || !form) {
-                return;
-            }
+            if (!productoSelect || !loteSelect || !panel) return;
 
-            const tipoRadios = form.querySelectorAll('input[name="tipo"]');
+            const etiquetaOpcional = document.getElementById('lote-opcional');
+            const etiquetaObligatorio = document.getElementById('lote-obligatorio');
+
+            const hoy = new Date();
+            hoy.setHours(0, 0, 0, 0);
 
             const lotes = Array.from(loteSelect.options)
-                .filter(option => option.value !== '')
-                .map(option => ({
-                    id: option.value,
-                    producto: option.dataset.producto,
-                    stock: Number(option.dataset.stock || 0),
-                    texto: option.textContent.trim()
+                .filter(o => o.value !== '')
+                .map(o => ({
+                    id: o.value,
+                    producto: o.dataset.producto,
+                    numero: o.dataset.numero,
+                    stock: Number(o.dataset.stock),
+                    vence: o.dataset.vence || null,
+                    dias: o.dataset.vence
+                        ? Math.round((new Date(o.dataset.vence + 'T00:00:00') - hoy) / 86400000)
+                        : null,
                 }));
 
-            const loteAnterior = @json(old('lote_id', ''));
+            const loteAnterior = @json((string) old('lote_id', ''));
 
-            function obtenerTipo() {
-                const seleccionado = form.querySelector('input[name="tipo"]:checked');
-                return seleccionado ? seleccionado.value : 'salida';
+            const fechaLocal = f => f.split('-').reverse().join('-');
+            const tipoActual = () => {
+                const r = panel.querySelector('input[name="tipo"]:checked');
+                return r ? r.value : '';
+            };
+
+            function textoDias(l) {
+                if (l.dias === null) return 'no vence';
+                if (l.dias < 0) return 'venció el ' + fechaLocal(l.vence);
+                if (l.dias === 0) return 'vence hoy';
+                return 'vence el ' + fechaLocal(l.vence) + ' (en ' + l.dias + (l.dias === 1 ? ' día' : ' días') + ')';
             }
 
-            function filtrarLotes() {
-                const productoId = productoSelect.value;
-                const tipo = obtenerTipo();
-                const loteActual = loteSelect.value;
+            // Primero los que vencen antes, luego los que no vencen, al final los vencidos
+            function lotesDelProducto() {
+                const id = productoSelect.value;
+                if (!id) return [];
+
+                const porFecha = (a, b) => {
+                    if (a.dias === b.dias) return 0;
+                    if (a.dias === null) return 1;
+                    if (b.dias === null) return -1;
+                    return a.dias - b.dias;
+                };
+
+                const delProducto = lotes.filter(l => l.producto === id);
+                const vigentes = delProducto.filter(l => l.dias === null || l.dias >= 0).sort(porFecha);
+                const vencidos = delProducto.filter(l => l.dias !== null && l.dias < 0).sort(porFecha);
+
+                return vigentes.concat(vencidos);
+            }
+
+            function sugerido(lista) {
+                return lista.find(l => l.dias === null || l.dias >= 0) || null;
+            }
+
+            function actualizarObligatoriedad() {
+                const salida = tipoActual() === 'salida';
+                loteSelect.required = salida;
+                etiquetaOpcional.classList.toggle('d-none', salida);
+                etiquetaObligatorio.classList.toggle('d-none', !salida);
+            }
+
+            function reconstruir(seleccionar) {
+                const lista = lotesDelProducto();
+                const salida = tipoActual() === 'salida';
+                const sug = salida ? sugerido(lista) : null;
+                const previo = seleccionar !== undefined ? seleccionar : loteSelect.value;
 
                 loteSelect.innerHTML = '';
 
-                const opcionInicial = document.createElement('option');
-                opcionInicial.value = '';
-                opcionInicial.textContent = productoId
-                    ? '-- Selecciona un lote --'
-                    : '-- Selecciona un producto primero --';
+                const inicial = document.createElement('option');
+                inicial.value = '';
+                inicial.textContent = !productoSelect.value
+                    ? 'Selecciona un producto primero'
+                    : (lista.length === 0
+                        ? 'No hay lotes disponibles para este producto'
+                        : (salida ? 'Selecciona el lote' : 'Selecciona un lote (opcional)'));
+                loteSelect.appendChild(inicial);
 
-                loteSelect.appendChild(opcionInicial);
+                lista.forEach(l => {
+                    const op = document.createElement('option');
+                    op.value = l.id;
 
-                let encontrados = 0;
+                    let prefijo = '';
+                    if (sug && l.id === sug.id) prefijo = '★ Sugerido · ';
+                    else if (l.dias !== null && l.dias < 0) prefijo = '⚠ VENCIDO · ';
 
-                lotes.forEach(function (lote) {
-                    if (lote.producto !== productoId || productoId === '') {
-                        return;
-                    }
-
-                    // Las salidas solo pueden usar lotes con stock.
-                    // Los ajustes también pueden seleccionar lotes agotados.
-                    if (tipo === 'salida' && lote.stock <= 0) {
-                        return;
-                    }
-
-                    const opcion = document.createElement('option');
-                    opcion.value = lote.id;
-                    opcion.dataset.producto = lote.producto;
-                    opcion.dataset.stock = lote.stock;
-                    opcion.textContent = lote.texto;
-
-                    if (
-                        String(lote.id) === String(loteActual) ||
-                        String(lote.id) === String(loteAnterior)
-                    ) {
-                        opcion.selected = true;
-                    }
-
-                    loteSelect.appendChild(opcion);
-                    encontrados++;
+                    op.textContent = prefijo + 'Lote ' + l.numero + ' · stock ' + l.stock + ' · ' + textoDias(l);
+                    loteSelect.appendChild(op);
                 });
 
-                if (productoId && encontrados === 0) {
-                    opcionInicial.textContent = tipo === 'salida'
-                        ? 'No hay lotes con stock disponible'
-                        : 'Este producto no tiene lotes registrados';
+                if (previo && lista.some(l => l.id === String(previo))) {
+                    loteSelect.value = String(previo);
+                } else if (sug && !previo) {
+                    loteSelect.value = sug.id;
                 }
-
-                actualizarCantidad();
             }
 
-            function actualizarCantidad() {
-                const tipo = obtenerTipo();
-                const opcion = loteSelect.options[loteSelect.selectedIndex];
-                const stock = opcion ? Number(opcion.dataset.stock || 0) : 0;
+            function mostrarAviso(clase, texto, accion) {
+                aviso.className = 'alert alert-' + clase + ' py-2 small mt-2 mb-0';
+                aviso.replaceChildren(document.createTextNode(texto));
 
-                if (tipo === 'salida') {
-                    cantidadInput.max = stock > 0 ? stock : '';
-                    ayudaCantidad.textContent =
-                        'Indica cuántas unidades deseas descontar del lote.';
-                } else {
-                    cantidadInput.removeAttribute('max');
-                    ayudaCantidad.textContent =
-                        'Indica el stock final que debe quedar en el lote.';
+                if (accion) {
+                    const boton = document.createElement('button');
+                    boton.type = 'button';
+                    boton.className = 'btn btn-sm btn-outline-secondary ms-2';
+                    boton.textContent = accion.texto;
+                    boton.addEventListener('click', accion.fn);
+                    aviso.appendChild(boton);
+                }
+            }
+
+            function actualizarAviso() {
+                aviso.className = 'd-none';
+                aviso.replaceChildren();
+
+                if (tipoActual() !== 'salida' || !productoSelect.value) return;
+
+                const lista = lotesDelProducto();
+                if (!lista.length) return;
+
+                const sug = sugerido(lista);
+                const elegido = lista.find(l => l.id === loteSelect.value);
+                const vencidos = lista.filter(l => l.dias !== null && l.dias < 0);
+
+                if (elegido && elegido.dias !== null && elegido.dias < 0) {
+                    mostrarAviso('danger', 'Este lote está vencido (' + textoDias(elegido) + '). Úsalo solo para registrar su baja e indica el motivo.');
+                    return;
+                }
+
+                if (elegido && sug && elegido.id !== sug.id && sug.dias !== null && (elegido.dias === null || sug.dias < elegido.dias)) {
+                    mostrarAviso(
+                        'warning',
+                        'Hay un lote que vence antes: ' + sug.numero + ' (' + textoDias(sug) + ', ' + sug.stock + ' unidades). Conviene usarlo primero.',
+                        { texto: 'Usar ese lote', fn: function () { loteSelect.value = sug.id; actualizarAviso(); } }
+                    );
+                    return;
+                }
+
+                if (elegido && sug && elegido.id === sug.id && sug.dias !== null && sug.dias <= 30) {
+                    mostrarAviso('warning', 'Lote próximo a vencer: ' + textoDias(sug) + '. Es el que corresponde usar primero.');
+                    return;
+                }
+
+                if (vencidos.length) {
+                    const unidades = vencidos.reduce((s, l) => s + l.stock, 0);
+                    mostrarAviso('secondary', 'Este producto tiene ' + vencidos.length + (vencidos.length === 1 ? ' lote vencido' : ' lotes vencidos')
+                        + ' con ' + unidades + ' unidades en stock. No se sugieren: conviene darlos de baja.');
+                    return;
+                }
+
+                if (elegido && sug && elegido.id === sug.id) {
+                    mostrarAviso('success', 'Es el lote que vence primero: corresponde usarlo antes que los demás.');
                 }
             }
 
             productoSelect.addEventListener('change', function () {
-                filtrarLotes();
+                reconstruir('');
+                actualizarAviso();
             });
 
-            loteSelect.addEventListener('change', actualizarCantidad);
+            loteSelect.addEventListener('change', actualizarAviso);
 
-            tipoRadios.forEach(function (radio) {
-                radio.addEventListener('change', filtrarLotes);
+            panel.querySelectorAll('input[name="tipo"]').forEach(function (radio) {
+                radio.addEventListener('change', function () {
+                    reconstruir();
+                    actualizarObligatoriedad();
+                    actualizarAviso();
+                });
             });
 
-            filtrarLotes();
+            reconstruir(loteAnterior);
+            actualizarObligatoriedad();
+            actualizarAviso();
 
             @if ($errors->any())
                 bootstrap.Offcanvas.getOrCreateInstance(panel).show();
@@ -685,3 +759,4 @@
         });
     </script>
 </x-app-layout>
+c

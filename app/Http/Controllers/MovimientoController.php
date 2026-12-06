@@ -5,11 +5,11 @@ namespace App\Http\Controllers;
 use App\Models\Movimiento;
 use App\Models\Producto;
 use App\Models\Lote;
-use App\Models\Recepcion;
+use App\Models\OrdenCompra;
 use App\Services\Avisos;
+use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Validation\ValidationException;
 
 class MovimientoController extends Controller
 {
@@ -53,15 +53,15 @@ class MovimientoController extends Controller
             $query->whereDate('created_at', '<=', $request->hasta);
         }
 
+        // Filtro por orden de compra (viene de «Ver movimientos» en Lotes y en el detalle de la orden).
+        // El parámetro de la URL sigue llamándose "recepcion", pero lleva el id de una orden.
         if ($request->filled('recepcion')) {
-            $query->whereHas('lote', function ($q) use ($request) {
-                $q->where('recepcion_id', $request->recepcion);
-            });
+            $query->where('orden_compra_id', $request->recepcion);
         }
 
-        // Recepción seleccionada, si existe.
+        // Orden seleccionada, si existe.
         $recepcionFiltro = $request->filled('recepcion')
-            ? Recepcion::find($request->recepcion)
+            ? OrdenCompra::find($request->recepcion)
             : null;
 
         // Historial paginado.
@@ -94,10 +94,12 @@ class MovimientoController extends Controller
     {
         $request->validate([
             'producto_id' => 'required|exists:productos,id',
-            'lote_id' => 'nullable|exists:lotes,id',
+            'lote_id' => [$request->tipo === 'salida' ? 'required' : 'nullable', 'exists:lotes,id'],
             'tipo' => 'required|in:entrada,salida,ajuste',
             'cantidad' => 'required|integer|min:1',
             'motivo' => 'nullable|string|max:255',
+        ], [
+            'lote_id.required' => 'Selecciona el lote del que sale el producto.',
         ]);
 
         if ($request->lote_id) {
@@ -113,6 +115,17 @@ class MovimientoController extends Controller
 
             if ($request->tipo === 'salida' && $request->cantidad > $lote->cantidad) {
                 return back()->withInput()->withErrors(['cantidad' => "Stock insuficiente. El lote solo tiene {$lote->cantidad} unidades disponibles."]);
+            }
+
+            if (
+                $request->tipo === 'salida'
+                && $lote->fecha_vencimiento
+                && Carbon::parse($lote->fecha_vencimiento)->lt(Carbon::today())
+                && blank($request->motivo)
+            ) {
+                return back()->withInput()->withErrors([
+                    'motivo' => 'Este lote está vencido: indica el motivo de la salida (por ejemplo, baja por vencimiento).',
+                ]);
             }
         }
 
