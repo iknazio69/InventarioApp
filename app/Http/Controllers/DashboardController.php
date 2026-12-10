@@ -12,9 +12,12 @@ class DashboardController extends Controller
 {
     public function index(Request $request)
     {
-        
         if ($request->user()->hasRole('auditor') && ! $request->user()->hasRole('admin')) {
             return redirect()->route('auditoria.index');
+        }
+
+        if ($request->user()->hasRole('asistente')) {
+            return redirect()->route('insumos.index');
         }
 
         $productos = Producto::withSum('lotes', 'cantidad')->where('activo', true)->get();

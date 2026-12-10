@@ -224,5 +224,9 @@
                 setInterval(function () { if (!document.hidden) actualizar(false); }, 60000);
             });
         </script>
+
+        @role('asistente')
+            @include('layouts._chat-asistente')
+        @endrole
     </body>
 </html>

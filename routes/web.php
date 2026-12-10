@@ -1,4 +1,3 @@
-
 <?php
 
 use App\Http\Controllers\LoteController;
@@ -14,6 +13,8 @@ use App\Http\Controllers\AuditoriaController;
 use App\Http\Controllers\BitacoraController;
 use App\Http\Controllers\RecepcionController;
 use App\Http\Controllers\NotificacionController;
+use App\Http\Controllers\SolicitudController;
+use App\Http\Controllers\ChatController;
 use Illuminate\Support\Facades\Route;
 
 // Los ids de las rutas deben ser números.
@@ -23,10 +24,9 @@ Route::pattern('proveedor', '[0-9]+');
 Route::pattern('ordenes_compra', '[0-9]+');
 Route::pattern('usuario', '[0-9]+');
 Route::pattern('categoria', '[0-9]+');
+Route::pattern('solicitud', '[0-9]+');
 
-Route::get('/', function () {
-    return view('welcome');
-});
+Route::view('/', 'welcome');
 
 Route::get('/dashboard', [DashboardController::class, 'index'])
     ->middleware(['auth', 'verified'])
@@ -34,6 +34,7 @@ Route::get('/dashboard', [DashboardController::class, 'index'])
 
 Route::middleware('auth')->group(function () {
 
+    // Todos los roles
     Route::get('/profile', [ProfileController::class, 'edit'])->name('profile.edit');
     Route::patch('/profile', [ProfileController::class, 'update'])->name('profile.update');
     Route::delete('/profile', [ProfileController::class, 'destroy'])->name('profile.destroy');
@@ -43,22 +44,47 @@ Route::middleware('auth')->group(function () {
     Route::get('/notificaciones/{id}/abrir', [NotificacionController::class, 'abrir'])->name('notificaciones.abrir');
     Route::post('/notificaciones/leer-todas', [NotificacionController::class, 'leerTodas'])->name('notificaciones.leer-todas');
 
-    // Cualquier usuario logueado puede ver productos
-    Route::get('/productos', [ProductoController::class, 'index'])->name('productos.index');
+    // Lectura: todos los roles menos el asistente
+    Route::middleware('role:admin|bodega|comprador|auditor')->group(function () {
 
-    // Cualquier usuario logueado puede ver lotes
-    Route::get('/lotes', [LoteController::class, 'index'])->name('lotes.index');
+        Route::get('/productos', [ProductoController::class, 'index'])->name('productos.index');
+        Route::get('/lotes', [LoteController::class, 'index'])->name('lotes.index');
+        Route::get('/movimientos', [MovimientoController::class, 'index'])->name('movimientos.index');
+        Route::get('/proveedores', [ProveedorController::class, 'index'])->name('proveedores.index');
 
-    // Cualquier usuario logueado puede ver movimientos
-    Route::get('/movimientos', [MovimientoController::class, 'index'])->name('movimientos.index');
+        // Órdenes de compra: listado, detalle, PDF y documento de respaldo
+        Route::get('/ordenes-compra', [OrdenCompraController::class, 'index'])->name('ordenes-compra.index');
 
-    // Cualquier usuario logueado puede ver proveedores
-    Route::get('/proveedores', [ProveedorController::class, 'index'])->name('proveedores.index');
+        Route::get('/ordenes-compra/{ordenes_compra}', [OrdenCompraController::class, 'show'])
+            ->name('ordenes-compra.show');
 
-    // Cualquier usuario logueado puede ver órdenes de compra
-    Route::get('/ordenes-compra', [OrdenCompraController::class, 'index'])->name('ordenes-compra.index');
+        Route::get('/ordenes-compra/{ordenes_compra}/pdf', [OrdenCompraController::class, 'descargar'])
+            ->name('ordenes-compra.pdf');
 
-    // Productos, lotes y movimientos: solo admin y bodega
+        Route::get('/ordenes-compra/{ordenes_compra}/documento', [OrdenCompraController::class, 'documento'])
+            ->name('ordenes-compra.documento');
+    });
+
+    // Asistente: insumos disponibles, solicitudes y chat
+    Route::middleware('role:asistente')->group(function () {
+
+        Route::get('/insumos', [SolicitudController::class, 'catalogo'])->name('insumos.index');
+        Route::post('/solicitudes', [SolicitudController::class, 'store'])->name('solicitudes.store');
+        Route::post('/solicitudes/{solicitud}/cancelar', [SolicitudController::class, 'cancelar'])->name('solicitudes.cancelar');
+
+        Route::post('/chat/mensaje', [ChatController::class, 'mensaje'])
+            ->middleware('throttle:60,1')
+            ->name('chat.mensaje');
+    });
+
+    // Ver solicitudes: el asistente solo ve las suyas
+    Route::middleware('role:asistente|bodega|admin|auditor')->group(function () {
+
+        Route::get('/solicitudes', [SolicitudController::class, 'index'])->name('solicitudes.index');
+        Route::get('/solicitudes/{solicitud}', [SolicitudController::class, 'show'])->name('solicitudes.show');
+    });
+
+    // Productos, lotes, movimientos, recepción y solicitudes: admin y bodega
     Route::middleware('role:admin|bodega')->group(function () {
 
         Route::get('/productos/inactivos', [ProductoController::class, 'inactivos'])->name('productos.inactivos');
@@ -73,7 +99,7 @@ Route::middleware('auth')->group(function () {
         Route::get('/lotes/crear', [LoteController::class, 'create'])->name('lotes.create');
         Route::post('/lotes', [LoteController::class, 'store'])->name('lotes.store');
 
-        // Recepción de órdenes de compra: bodega y admin
+        // Recepción de órdenes de compra
         Route::get('/ordenes-compra/{ordenes_compra}/recepcion', [RecepcionController::class, 'mostrar'])
             ->name('ordenes-compra.recepcion');
 
@@ -86,9 +112,13 @@ Route::middleware('auth')->group(function () {
         Route::post('/movimientos', [MovimientoController::class, 'store'])->name('movimientos.store');
 
         Route::resource('categorias', CategoriaController::class)->except(['show']);
+
+        // Atender solicitudes de insumos
+        Route::post('/solicitudes/{solicitud}/atender', [SolicitudController::class, 'atender'])->name('solicitudes.atender');
+        Route::post('/solicitudes/{solicitud}/rechazar', [SolicitudController::class, 'rechazar'])->name('solicitudes.rechazar');
     });
 
-    // Proveedores y órdenes de compra: solo admin y comprador
+    // Proveedores y órdenes de compra: admin y comprador
     Route::middleware('role:admin|comprador')->group(function () {
 
         Route::post('/proveedores', [ProveedorController::class, 'store'])->name('proveedores.store');
@@ -109,19 +139,7 @@ Route::middleware('auth')->group(function () {
             ->name('ordenes-compra.enviada');
     });
 
-    // Ver detalle de una orden
-    Route::get('/ordenes-compra/{ordenes_compra}', [OrdenCompraController::class, 'show'])
-        ->name('ordenes-compra.show');
-
-    // Descargar PDF: cualquier usuario autenticado
-    Route::get('/ordenes-compra/{ordenes_compra}/pdf', [OrdenCompraController::class, 'descargar'])
-        ->name('ordenes-compra.pdf');
-
-    // Descargar documento de respaldo: cualquier usuario autenticado
-    Route::get('/ordenes-compra/{ordenes_compra}/documento', [OrdenCompraController::class, 'documento'])
-        ->name('ordenes-compra.documento');
-
-    // Gestión de usuarios y aprobación/rechazo de órdenes: solo admin
+    // Gestión de usuarios y aprobación de órdenes: solo admin
     Route::middleware('role:admin')->group(function () {
 
         // Aprobar o rechazar órdenes de compra
@@ -143,7 +161,7 @@ Route::middleware('auth')->group(function () {
     // Auditoría: admin y auditor
     Route::middleware('role:admin|auditor')->group(function () {
 
-        // Bitácora general
+        // Resumen
         Route::get('/auditoria', [AuditoriaController::class, 'index'])->name('auditoria.index');
         Route::get('/auditoria/exportar', [AuditoriaController::class, 'exportar'])->name('auditoria.exportar');
 

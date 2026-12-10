@@ -76,6 +76,7 @@ trait Auditable
             $this instanceof \App\Models\Movimiento => 'MOV-' . str_pad($this->id, 5, '0', STR_PAD_LEFT)
                 . ' (' . $this->tipo . ' de ' . $this->cantidad . ' · ' . ($this->producto->nombre ?? '-') . ')',
             $this instanceof \App\Models\OrdenCompra => $this->codigo,
+            $this instanceof \App\Models\Solicitud => $this->codigo,
             $this instanceof \App\Models\Recepcion => $this->numero_lote ?? '#' . $this->id,
             $this instanceof \App\Models\Lote => ($this->producto->nombre ?? 'producto') . ' · lote ' . ($this->numero_lote ?? '#' . $this->id),
             default => $this->nombre ?? '#' . $this->getKey(),

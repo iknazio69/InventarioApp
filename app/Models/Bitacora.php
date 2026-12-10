@@ -29,6 +29,7 @@ class Bitacora extends Model
         \App\Models\Proveedor::class   => ['Proveedores', 'el proveedor'],
         \App\Models\OrdenCompra::class => ['Órdenes de compra', 'la orden de compra'],
         \App\Models\User::class        => ['Usuarios', 'el usuario'],
+        \App\Models\Solicitud::class   => ['Solicitudes', 'la solicitud'],
     ];
 
     protected $table = 'bitacora';

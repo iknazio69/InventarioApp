@@ -10,7 +10,7 @@ class Movimiento extends Model
 {
     use HasFactory, Auditable;
 
-    protected $fillable = ['producto_id', 'lote_id', 'orden_compra_id', 'user_id', 'tipo', 'cantidad', 'motivo'];
+    protected $fillable = ['producto_id', 'lote_id', 'orden_compra_id', 'solicitud_id', 'user_id', 'tipo', 'cantidad', 'motivo'];
 
     protected static function booted(): void
     {
@@ -40,5 +40,10 @@ class Movimiento extends Model
     public function ordenCompra()
     {
         return $this->belongsTo(OrdenCompra::class, 'orden_compra_id');
+    }
+
+    public function solicitud()
+    {
+        return $this->belongsTo(Solicitud::class, 'solicitud_id');
     }
 }
