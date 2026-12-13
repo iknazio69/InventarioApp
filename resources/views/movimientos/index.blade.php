@@ -394,35 +394,58 @@
 
     {{-- Panel lateral: Nuevo movimiento --}}
     @hasanyrole('admin|bodega')
+        @php
+            $datosLotes = $lotes->map(fn ($l) => [
+                'id' => $l->id,
+                'producto' => $l->producto_id,
+                'numero' => $l->numero_lote ?? ('#' . $l->id),
+                'stock' => (int) $l->cantidad,
+                'vence' => $l->fecha_vencimiento ? \Carbon\Carbon::parse($l->fecha_vencimiento)->format('Y-m-d') : null,
+            ])->values();
+
+            $filasAntiguas = collect(old('productos', ['']))->map(fn ($p, $i) => [
+                'producto' => $p ?: '',
+                'lote' => old("lotes.$i") ?? '',
+                'cantidad' => old("cantidades.$i") ?? '',
+            ])->values();
+        @endphp
+
         <div class="offcanvas offcanvas-end" tabindex="-1" id="panelNuevoMovimiento"
              aria-labelledby="tituloPanelMovimiento"
-             style="--bs-offcanvas-width: min(480px, 100vw);">
+             style="--bs-offcanvas-width: min(640px, 100vw);">
 
-            <form action="{{ route('movimientos.store') }}" method="POST"
-                  id="formNuevoMovimiento" class="d-flex flex-column h-100">
+            <form action="{{ route('movimientos.store') }}" method="POST" class="d-flex flex-column h-100">
                 @csrf
 
-                <div class="offcanvas-header border-bottom align-items-start p-4"
-                     style="background:#F8FAFC;">
+                <div class="offcanvas-header border-bottom align-items-start p-4" style="background:#F8FAFC;">
                     <div>
-                        <div class="small fw-bold text-primary text-uppercase mb-1"
-                             style="letter-spacing:.08em;">
+                        <div class="small fw-bold text-primary text-uppercase mb-1" style="letter-spacing:.08em;">
                             Nuevo movimiento
                         </div>
-                        <h4 class="fw-bold mb-1" id="tituloPanelMovimiento">
-                            Registrar movimiento
-                        </h4>
+                        <h4 class="fw-bold mb-1" id="tituloPanelMovimiento">Registrar movimientos</h4>
                         <p class="text-muted small mb-0">
-                            Registra una salida o un ajuste de inventario.
-                            Las entradas se gestionan desde Lotes.
+                            Salidas y ajustes de stock, con varios productos a la vez. Las entradas se registran desde las órdenes de compra o como lote manual.
                         </p>
                     </div>
 
-                    <button type="button" class="btn-close"
-                            data-bs-dismiss="offcanvas" aria-label="Cerrar"></button>
+                    <button type="button" class="btn-close" data-bs-dismiss="offcanvas" aria-label="Cerrar"></button>
                 </div>
 
                 <div class="offcanvas-body p-4" style="min-height:0;">
+                    @if ($errors->any())
+                        <div class="alert alert-danger">
+                            <div class="fw-semibold mb-1">
+                                <i class="bi bi-exclamation-circle me-1"></i> No se pudo registrar:
+                            </div>
+                            <ul class="mb-0 ps-3">
+                                @foreach ($errors->all() as $error)
+                                    <li>{{ $error }}</li>
+                                @endforeach
+                            </ul>
+                        </div>
+                    @endif
+
+                    <div id="mov-error-cliente" class="alert alert-danger d-none"></div>
 
                     {{-- Tipo --}}
                     <label class="form-label fw-semibold">Tipo de movimiento</label>
@@ -433,116 +456,41 @@
                             'ajuste' => ['Ajuste', 'bi-sliders', '#D97706'],
                         ] as $tipo => $datos)
                             <div class="col-6">
-                                <input type="radio"
-                                       class="btn-check"
-                                       name="tipo"
-                                       id="panel_tipo_{{ $tipo }}"
-                                       value="{{ $tipo }}"
-                                       autocomplete="off"
-                                       @checked(old('tipo', 'salida') === $tipo)
-                                       required>
+                                <input type="radio" class="btn-check" name="tipo" id="tipo_{{ $tipo }}"
+                                       value="{{ $tipo }}" autocomplete="off"
+                                       @checked(old('tipo', 'salida') === $tipo) required>
 
-                                <label class="btn btn-outline-secondary w-100 py-3"
-                                       for="panel_tipo_{{ $tipo }}">
-                                    <i class="bi {{ $datos[1] }} d-block fs-5 mb-1"
-                                       style="color:{{ $datos[2] }};"></i>
+                                <label class="btn btn-outline-secondary w-100 py-3" for="tipo_{{ $tipo }}">
+                                    <i class="bi {{ $datos[1] }} d-block fs-5 mb-1" style="color:{{ $datos[2] }};"></i>
                                     {{ $datos[0] }}
                                 </label>
                             </div>
                         @endforeach
                     </div>
 
-                    @error('tipo')
-                        <div class="text-danger small mb-2">{{ $message }}</div>
-                    @enderror
-
-                    {{-- Producto --}}
-                    <div class="mb-3">
-                        <label for="panel_producto_id" class="form-label fw-semibold">
-                            Producto
-                        </label>
-
-                        <select name="producto_id" id="panel_producto_id"
-                                class="form-select @error('producto_id') is-invalid @enderror"
-                                required>
-                            <option value="">Selecciona un producto</option>
-
-                            @foreach ($productos as $producto)
-                                <option value="{{ $producto->id }}"
-                                    @selected((string) old('producto_id') === (string) $producto->id)>
-                                    {{ $producto->nombre }}
-                                </option>
-                            @endforeach
-                        </select>
-
-                        @error('producto_id')
-                            <div class="invalid-feedback">{{ $message }}</div>
-                        @enderror
-                    </div>
-
-                    {{-- Lote --}}
-                    <div class="mb-3">
-                        <label for="panel_lote_id" class="form-label fw-semibold">
-                            Lote
-                            <span class="text-muted fw-normal" id="lote-opcional">(opcional)</span>
-                            <span class="text-danger d-none" id="lote-obligatorio">*</span>
-                        </label>
-
-                        <select name="lote_id" id="panel_lote_id"
-                                class="form-select @error('lote_id') is-invalid @enderror">
-                            <option value="">Selecciona un producto primero</option>
-
-                            @foreach ($lotes as $lote)
-                                <option value="{{ $lote->id }}"
-                                        data-producto="{{ $lote->producto_id }}"
-                                        data-numero="{{ $lote->numero_lote ?? ('#' . $lote->id) }}"
-                                        data-stock="{{ $lote->cantidad }}"
-                                        data-vence="{{ $lote->fecha_vencimiento ? \Carbon\Carbon::parse($lote->fecha_vencimiento)->format('Y-m-d') : '' }}"></option>
-                            @endforeach
-                        </select>
-
-                        @error('lote_id')
-                            <div class="invalid-feedback">{{ $message }}</div>
-                        @enderror
-
-                        <div id="aviso-lote" class="d-none"></div>
-
-                        <div class="form-text">
-                            Se listan los lotes del producto con stock. En las salidas se sugiere primero el que vence antes.
-                            Si un lote se agotó, registra la mercadería nueva en Lotes → Nuevo lote manual.
+                    {{-- Productos --}}
+                    <div class="d-flex justify-content-between align-items-center mb-1">
+                        <div>
+                            <span class="fw-semibold">Productos</span>
+                            <span class="badge rounded-pill ms-1" id="mov-contador" style="background:#F1F5F9;color:#475569;">1 producto</span>
                         </div>
+
+                        <button type="button" id="btn-agregar-mov" class="btn btn-sm btn-outline-primary">
+                            <i class="bi bi-plus-lg"></i> Agregar producto
+                        </button>
                     </div>
 
-                    {{-- Cantidad --}}
-                    <div class="mb-3">
-                        <label for="panel_cantidad" class="form-label fw-semibold">
-                            Cantidad
-                        </label>
+                    <div class="form-text mb-2" id="mov-ayuda-tipo"></div>
 
-                        <input type="number" name="cantidad" id="panel_cantidad"
-                               class="form-control @error('cantidad') is-invalid @enderror"
-                               min="1" step="1" value="{{ old('cantidad', 1) }}"
-                               required>
-
-                        @error('cantidad')
-                            <div class="invalid-feedback">{{ $message }}</div>
-                        @enderror
-
-                        <div id="panel_ayuda_cantidad" class="form-text">
-                            Indica cuántas unidades deseas descontar del lote.
-                        </div>
-                    </div>
+                    <div id="filas-movimiento"></div>
 
                     {{-- Motivo --}}
-                    <div class="mb-2">
-                        <label for="panel_motivo" class="form-label fw-semibold">
-                            Motivo
-                        </label>
+                    <div class="mt-3 mb-2">
+                        <label for="motivo" class="form-label fw-semibold">Motivo</label>
 
-                        <textarea name="motivo" id="panel_motivo"
+                        <textarea name="motivo" id="motivo" rows="2" maxlength="255"
                                   class="form-control @error('motivo') is-invalid @enderror"
-                                  rows="2"
-                                  placeholder="Ej.: uso en atención, producto vencido, corrección de inventario">{{ old('motivo') }}</textarea>
+                                  placeholder="Describe el motivo del movimiento...">{{ old('motivo') }}</textarea>
 
                         @error('motivo')
                             <div class="invalid-feedback">{{ $message }}</div>
@@ -551,57 +499,86 @@
                 </div>
 
                 <div class="p-3 border-top bg-light d-flex gap-2">
-                    <button type="button" class="btn btn-outline-secondary"
-                            data-bs-dismiss="offcanvas">
-                        Cancelar
-                    </button>
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="offcanvas">Cancelar</button>
 
-                    <button type="submit"
-                            class="btn btn-ds-primary text-white flex-grow-1 py-2">
-                        <i class="bi bi-check-lg me-1"></i>
-                        Registrar movimiento
+                    <button type="submit" id="btn-registrar-mov" class="btn btn-ds-primary text-white flex-grow-1 py-2">
+                        <i class="bi bi-check-lg me-1"></i> Registrar movimientos
                     </button>
                 </div>
             </form>
         </div>
+
+        <template id="plantilla-fila-mov">
+            <div class="mov-fila rounded-3 p-3 mb-2" style="background:#F8FAFC;border:1px solid #EEF0F4;">
+                <div class="d-flex justify-content-between align-items-center mb-2">
+                    <span class="small fw-bold text-muted text-uppercase" style="letter-spacing:.06em;">
+                        Producto <span class="mov-num">1</span>
+                    </span>
+                    <button type="button" class="btn btn-sm btn-outline-danger btn-quitar-mov" title="Quitar producto">
+                        <i class="bi bi-trash"></i>
+                    </button>
+                </div>
+
+                <div class="row g-2">
+                    <div class="col-8">
+                        <label class="form-label small mb-1">Producto</label>
+                        <select name="productos[]" class="form-select mov-producto" required>
+                            <option value="">Selecciona un producto</option>
+                            @foreach ($productos as $p)
+                                <option value="{{ $p->id }}" data-unidad="{{ $p->unidad_medida }}">{{ $p->nombre }}</option>
+                            @endforeach
+                        </select>
+                    </div>
+
+                    <div class="col-4">
+                        <label class="form-label small mb-1">Cantidad</label>
+                        <input type="number" name="cantidades[]" class="form-control mov-cantidad"
+                               min="1" step="1" placeholder="0" required>
+                        <div class="small text-muted mov-unidad"></div>
+                    </div>
+
+                    <div class="col-12">
+                        <label class="form-label small mb-1">Lote <span class="text-danger">*</span></label>
+                        <select name="lotes[]" class="form-select mov-lote">
+                            <option value="">Selecciona un producto primero</option>
+                        </select>
+                        <div class="mov-aviso d-none"></div>
+                    </div>
+                </div>
+            </div>
+        </template>
     @endhasanyrole
 
-    {{-- JavaScript: filtrado de lotes y panel --}}
     <script>
         document.addEventListener('DOMContentLoaded', function () {
-            const productoSelect = document.getElementById('panel_producto_id');
-            const loteSelect = document.getElementById('panel_lote_id');
             const panel = document.getElementById('panelNuevoMovimiento');
-            const aviso = document.getElementById('aviso-lote');
+            if (!panel) return;
 
-            if (!productoSelect || !loteSelect || !panel) return;
+            const lotes = @json($datosLotes ?? []);
+            const filasIniciales = @json($filasAntiguas ?? []);
 
-            const etiquetaOpcional = document.getElementById('lote-opcional');
-            const etiquetaObligatorio = document.getElementById('lote-obligatorio');
+            const contenedor = document.getElementById('filas-movimiento');
+            const plantilla = document.getElementById('plantilla-fila-mov');
+            const contador = document.getElementById('mov-contador');
+            const ayudaTipo = document.getElementById('mov-ayuda-tipo');
+            const errorCliente = document.getElementById('mov-error-cliente');
+            const botonAgregar = document.getElementById('btn-agregar-mov');
+            const botonRegistrar = document.getElementById('btn-registrar-mov');
+            const MAXIMO_FILAS = 30;
 
             const hoy = new Date();
             hoy.setHours(0, 0, 0, 0);
 
-            const lotes = Array.from(loteSelect.options)
-                .filter(o => o.value !== '')
-                .map(o => ({
-                    id: o.value,
-                    producto: o.dataset.producto,
-                    numero: o.dataset.numero,
-                    stock: Number(o.dataset.stock),
-                    vence: o.dataset.vence || null,
-                    dias: o.dataset.vence
-                        ? Math.round((new Date(o.dataset.vence + 'T00:00:00') - hoy) / 86400000)
-                        : null,
-                }));
+            lotes.forEach(function (l) {
+                l.dias = l.vence ? Math.round((new Date(l.vence + 'T00:00:00') - hoy) / 86400000) : null;
+            });
 
-            const loteAnterior = @json((string) old('lote_id', ''));
+            const fechaLocal = function (f) { return f.split('-').reverse().join('-'); };
 
-            const fechaLocal = f => f.split('-').reverse().join('-');
-            const tipoActual = () => {
+            function tipoActual() {
                 const r = panel.querySelector('input[name="tipo"]:checked');
-                return r ? r.value : '';
-            };
+                return r ? r.value : 'salida';
+            }
 
             function textoDias(l) {
                 if (l.dias === null) return 'no vence';
@@ -611,53 +588,47 @@
             }
 
             // Primero los que vencen antes, luego los que no vencen, al final los vencidos
-            function lotesDelProducto() {
-                const id = productoSelect.value;
-                if (!id) return [];
+            function lotesDe(productoId) {
+                if (!productoId) return [];
 
-                const porFecha = (a, b) => {
+                const porFecha = function (a, b) {
                     if (a.dias === b.dias) return 0;
                     if (a.dias === null) return 1;
                     if (b.dias === null) return -1;
                     return a.dias - b.dias;
                 };
 
-                const delProducto = lotes.filter(l => l.producto === id);
-                const vigentes = delProducto.filter(l => l.dias === null || l.dias >= 0).sort(porFecha);
-                const vencidos = delProducto.filter(l => l.dias !== null && l.dias < 0).sort(porFecha);
+                const delProducto = lotes.filter(function (l) { return String(l.producto) === String(productoId); });
+                const vigentes = delProducto.filter(function (l) { return l.dias === null || l.dias >= 0; }).sort(porFecha);
+                const vencidos = delProducto.filter(function (l) { return l.dias !== null && l.dias < 0; }).sort(porFecha);
 
                 return vigentes.concat(vencidos);
             }
 
             function sugerido(lista) {
-                return lista.find(l => l.dias === null || l.dias >= 0) || null;
+                return lista.find(function (l) { return l.dias === null || l.dias >= 0; }) || null;
             }
 
-            function actualizarObligatoriedad() {
-                const salida = tipoActual() === 'salida';
-                loteSelect.required = salida;
-                etiquetaOpcional.classList.toggle('d-none', salida);
-                etiquetaObligatorio.classList.toggle('d-none', !salida);
-            }
-
-            function reconstruir(seleccionar) {
-                const lista = lotesDelProducto();
+            function reconstruirLotes(fila, seleccion) {
+                const sel = fila.querySelector('.mov-lote');
+                const productoId = fila.querySelector('.mov-producto').value;
+                const lista = lotesDe(productoId);
                 const salida = tipoActual() === 'salida';
                 const sug = salida ? sugerido(lista) : null;
-                const previo = seleccionar !== undefined ? seleccionar : loteSelect.value;
+                const previo = seleccion !== undefined ? String(seleccion) : sel.value;
 
-                loteSelect.innerHTML = '';
+                sel.replaceChildren();
 
                 const inicial = document.createElement('option');
                 inicial.value = '';
-                inicial.textContent = !productoSelect.value
+                inicial.textContent = !productoId
                     ? 'Selecciona un producto primero'
                     : (lista.length === 0
                         ? 'No hay lotes disponibles para este producto'
-                        : (salida ? 'Selecciona el lote' : 'Selecciona un lote (opcional)'));
-                loteSelect.appendChild(inicial);
+                        : 'Selecciona el lote');
+                sel.appendChild(inicial);
 
-                lista.forEach(l => {
+                lista.forEach(function (l) {
                     const op = document.createElement('option');
                     op.value = l.id;
 
@@ -666,97 +637,218 @@
                     else if (l.dias !== null && l.dias < 0) prefijo = '⚠ VENCIDO · ';
 
                     op.textContent = prefijo + 'Lote ' + l.numero + ' · stock ' + l.stock + ' · ' + textoDias(l);
-                    loteSelect.appendChild(op);
+                    sel.appendChild(op);
                 });
 
-                if (previo && lista.some(l => l.id === String(previo))) {
-                    loteSelect.value = String(previo);
+                if (previo && lista.some(function (l) { return String(l.id) === previo; })) {
+                    sel.value = previo;
                 } else if (sug && !previo) {
-                    loteSelect.value = sug.id;
+                    sel.value = String(sug.id);
                 }
+
+                sel.required = true;
             }
 
-            function mostrarAviso(clase, texto, accion) {
-                aviso.className = 'alert alert-' + clase + ' py-2 small mt-2 mb-0';
-                aviso.replaceChildren(document.createTextNode(texto));
-
-                if (accion) {
-                    const boton = document.createElement('button');
-                    boton.type = 'button';
-                    boton.className = 'btn btn-sm btn-outline-secondary ms-2';
-                    boton.textContent = accion.texto;
-                    boton.addEventListener('click', accion.fn);
-                    aviso.appendChild(boton);
-                }
+            function actualizarUnidad(fila) {
+                const op = fila.querySelector('.mov-producto').selectedOptions[0];
+                fila.querySelector('.mov-unidad').textContent = (op && op.dataset.unidad) ? op.dataset.unidad : '';
             }
 
-            function actualizarAviso() {
-                aviso.className = 'd-none';
+            function ajustarCantidad(fila) {
+                const cant = fila.querySelector('.mov-cantidad');
+                const l = lotes.find(function (x) { return String(x.id) === fila.querySelector('.mov-lote').value; });
+
+                if (tipoActual() === 'salida' && l) cant.max = l.stock;
+                else cant.removeAttribute('max');
+            }
+
+            function pintarAviso(fila) {
+                const aviso = fila.querySelector('.mov-aviso');
+                aviso.className = 'mov-aviso d-none';
                 aviso.replaceChildren();
 
-                if (tipoActual() !== 'salida' || !productoSelect.value) return;
+                if (tipoActual() !== 'salida') return;
 
-                const lista = lotesDelProducto();
+                const productoId = fila.querySelector('.mov-producto').value;
+                if (!productoId) return;
+
+                const lista = lotesDe(productoId);
                 if (!lista.length) return;
 
                 const sug = sugerido(lista);
-                const elegido = lista.find(l => l.id === loteSelect.value);
-                const vencidos = lista.filter(l => l.dias !== null && l.dias < 0);
+                const elegidoId = fila.querySelector('.mov-lote').value;
+                const elegido = lista.find(function (l) { return String(l.id) === elegidoId; });
+                const vencidos = lista.filter(function (l) { return l.dias !== null && l.dias < 0; });
+
+                function mostrar(clase, texto, accion) {
+                    aviso.className = 'mov-aviso alert alert-' + clase + ' py-1 px-2 small mt-2 mb-0';
+                    aviso.appendChild(document.createTextNode(texto));
+
+                    if (accion) {
+                        const b = document.createElement('button');
+                        b.type = 'button';
+                        b.className = 'btn btn-sm btn-outline-secondary ms-2 py-0';
+                        b.textContent = accion.texto;
+                        b.addEventListener('click', accion.fn);
+                        aviso.appendChild(b);
+                    }
+                }
 
                 if (elegido && elegido.dias !== null && elegido.dias < 0) {
-                    mostrarAviso('danger', 'Este lote está vencido (' + textoDias(elegido) + '). Úsalo solo para registrar su baja e indica el motivo.');
+                    mostrar('danger', 'Este lote está vencido (' + textoDias(elegido) + '). Úsalo solo para registrar su baja e indica el motivo.');
                     return;
                 }
 
                 if (elegido && sug && elegido.id !== sug.id && sug.dias !== null && (elegido.dias === null || sug.dias < elegido.dias)) {
-                    mostrarAviso(
+                    mostrar(
                         'warning',
-                        'Hay un lote que vence antes: ' + sug.numero + ' (' + textoDias(sug) + ', ' + sug.stock + ' unidades). Conviene usarlo primero.',
-                        { texto: 'Usar ese lote', fn: function () { loteSelect.value = sug.id; actualizarAviso(); } }
+                        'Hay un lote que vence antes: ' + sug.numero + ' (' + textoDias(sug) + ', ' + sug.stock + ' unidades).',
+                        {
+                            texto: 'Usar ese lote',
+                            fn: function () {
+                                fila.querySelector('.mov-lote').value = String(sug.id);
+                                ajustarCantidad(fila);
+                                pintarAviso(fila);
+                            }
+                        }
                     );
                     return;
                 }
 
                 if (elegido && sug && elegido.id === sug.id && sug.dias !== null && sug.dias <= 30) {
-                    mostrarAviso('warning', 'Lote próximo a vencer: ' + textoDias(sug) + '. Es el que corresponde usar primero.');
+                    mostrar('warning', 'Lote próximo a vencer: ' + textoDias(sug) + '. Es el que corresponde usar primero.');
                     return;
                 }
 
                 if (vencidos.length) {
-                    const unidades = vencidos.reduce((s, l) => s + l.stock, 0);
-                    mostrarAviso('secondary', 'Este producto tiene ' + vencidos.length + (vencidos.length === 1 ? ' lote vencido' : ' lotes vencidos')
-                        + ' con ' + unidades + ' unidades en stock. No se sugieren: conviene darlos de baja.');
+                    const unidades = vencidos.reduce(function (s, l) { return s + l.stock; }, 0);
+                    mostrar('secondary', 'Este producto tiene ' + vencidos.length + (vencidos.length === 1 ? ' lote vencido' : ' lotes vencidos')
+                        + ' con ' + unidades + ' unidades. No se sugieren: conviene darlos de baja.');
                     return;
                 }
 
                 if (elegido && sug && elegido.id === sug.id) {
-                    mostrarAviso('success', 'Es el lote que vence primero: corresponde usarlo antes que los demás.');
+                    mostrar('success', 'Es el lote que vence primero: corresponde usarlo antes que los demás.');
                 }
             }
 
-            productoSelect.addEventListener('change', function () {
-                reconstruir('');
-                actualizarAviso();
+            function numerar() {
+                const filas = contenedor.querySelectorAll('.mov-fila');
+
+                filas.forEach(function (f, i) {
+                    f.querySelector('.mov-num').textContent = i + 1;
+                    f.querySelector('.btn-quitar-mov').disabled = filas.length === 1;
+                });
+
+                contador.textContent = filas.length + (filas.length === 1 ? ' producto' : ' productos');
+                botonAgregar.disabled = filas.length >= MAXIMO_FILAS;
+            }
+
+            function textoAyudaTipo() {
+                ayudaTipo.textContent = tipoActual() === 'salida'
+                    ? 'Resta las cantidades del lote de cada fila. Se sugiere el lote que vence primero.'
+                    : 'Corrige el stock: reemplaza la cantidad actual de cada lote por la que indiques.';
+            }
+
+            function crearFila(d) {
+                const fila = plantilla.content.firstElementChild.cloneNode(true);
+
+                if (d && d.producto) fila.querySelector('.mov-producto').value = String(d.producto);
+                if (d && d.cantidad) fila.querySelector('.mov-cantidad').value = d.cantidad;
+
+                contenedor.appendChild(fila);
+
+                actualizarUnidad(fila);
+                reconstruirLotes(fila, d && d.lote ? d.lote : '');
+                ajustarCantidad(fila);
+                pintarAviso(fila);
+            }
+
+            contenedor.addEventListener('change', function (e) {
+                const fila = e.target.closest('.mov-fila');
+                if (!fila) return;
+
+                if (e.target.classList.contains('mov-producto')) {
+                    actualizarUnidad(fila);
+                    reconstruirLotes(fila, '');
+                }
+
+                if (e.target.classList.contains('mov-producto') || e.target.classList.contains('mov-lote')) {
+                    ajustarCantidad(fila);
+                    pintarAviso(fila);
+                }
             });
 
-            loteSelect.addEventListener('change', actualizarAviso);
+            contenedor.addEventListener('click', function (e) {
+                const boton = e.target.closest('.btn-quitar-mov');
+                if (!boton) return;
 
-            panel.querySelectorAll('input[name="tipo"]').forEach(function (radio) {
-                radio.addEventListener('change', function () {
-                    reconstruir();
-                    actualizarObligatoriedad();
-                    actualizarAviso();
+                if (contenedor.querySelectorAll('.mov-fila').length > 1) {
+                    boton.closest('.mov-fila').remove();
+                    numerar();
+                }
+            });
+
+            botonAgregar.addEventListener('click', function () {
+                crearFila();
+                numerar();
+            });
+
+            panel.querySelectorAll('input[name="tipo"]').forEach(function (r) {
+                r.addEventListener('change', function () {
+                    contenedor.querySelectorAll('.mov-fila').forEach(function (fila) {
+                        reconstruirLotes(fila);
+                        ajustarCantidad(fila);
+                        pintarAviso(fila);
+                    });
+
+                    textoAyudaTipo();
                 });
             });
 
-            reconstruir(loteAnterior);
-            actualizarObligatoriedad();
-            actualizarAviso();
+            // Antes de enviar: en una salida, lo que pide cada lote entre todas las filas no puede superar su stock
+            panel.querySelector('form').addEventListener('submit', function (e) {
+                errorCliente.classList.add('d-none');
+
+                if (tipoActual() === 'salida') {
+                    const usado = {};
+                    let mensaje = null;
+
+                    contenedor.querySelectorAll('.mov-fila').forEach(function (fila) {
+                        const id = fila.querySelector('.mov-lote').value;
+                        const cant = Number(fila.querySelector('.mov-cantidad').value) || 0;
+                        if (!id) return;
+
+                        usado[id] = (usado[id] || 0) + cant;
+                        const l = lotes.find(function (x) { return String(x.id) === id; });
+
+                        if (l && usado[id] > l.stock && !mensaje) {
+                            mensaje = 'El lote ' + l.numero + ' tiene ' + l.stock + ' unidades y entre las filas pides ' + usado[id] + '.';
+                        }
+                    });
+
+                    if (mensaje) {
+                        e.preventDefault();
+                        errorCliente.textContent = mensaje;
+                        errorCliente.classList.remove('d-none');
+                        return;
+                    }
+                }
+
+                // Evita registrar dos veces por un doble clic
+                botonRegistrar.disabled = true;
+            });
+
+            window.addEventListener('pageshow', function () { botonRegistrar.disabled = false; });
+
+            filasIniciales.forEach(function (d) { crearFila(d); });
+            numerar();
+            textoAyudaTipo();
 
             @if ($errors->any())
                 bootstrap.Offcanvas.getOrCreateInstance(panel).show();
             @endif
         });
     </script>
+
 </x-app-layout>
-c

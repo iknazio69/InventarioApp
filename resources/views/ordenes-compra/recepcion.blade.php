@@ -238,13 +238,14 @@
                                         <li>{{ $p->producto->nombre ?? '-' }} (pedidos: {{ $p->cantidad }})</li>
                                     @endforeach
                                 </ul>
-                                Sin lote no se podrán registrar entradas por movimiento: si llegan después, tendrían que ingresar como lote manual.
+                                Sin lote no se podrán registrar entradas por movimiento: Si llegan después, tendrán que ingresar como lote manual.
                             </div>
                         @endif
 
                         <div class="alert alert-info small">
                             <i class="bi bi-info-circle me-1"></i>
-                            Si después llega más mercadería de un producto que ya tiene lote, regístrala con un <strong>movimiento de entrada</strong> sobre ese lote.
+                            Una vez finalizada, no se pueden agregar más lotes a esta orden. Si después llega más mercadería, regístrala como
+                            <strong>lote manual</strong> e indica el código de la orden en el detalle.
                         </div>
 
                         <label for="observacion_recepcion" class="form-label fw-semibold">

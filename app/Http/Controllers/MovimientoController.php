@@ -10,6 +10,7 @@ use App\Services\Avisos;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class MovimientoController extends Controller
 {
@@ -93,72 +94,159 @@ class MovimientoController extends Controller
     public function store(Request $request)
     {
         $request->validate([
-            'producto_id' => 'required|exists:productos,id',
-            'lote_id' => [$request->tipo === 'salida' ? 'required' : 'nullable', 'exists:lotes,id'],
-            'tipo' => 'required|in:entrada,salida,ajuste',
-            'cantidad' => 'required|integer|min:1',
+            'tipo' => 'required|in:salida,ajuste',
+            'productos' => 'required|array|min:1|max:30',
+            'productos.*' => 'required|integer|exists:productos,id',
+            'lotes' => 'nullable|array',
+            'lotes.*' => 'nullable|integer|exists:lotes,id',
+            'cantidades' => 'required|array|min:1',
+            'cantidades.*' => 'required|integer|min:1',
             'motivo' => 'nullable|string|max:255',
         ], [
-            'lote_id.required' => 'Selecciona el lote del que sale el producto.',
+            'tipo.in' => 'Las entradas de stock se registran desde las órdenes de compra o como lote manual.',
+            'productos.required' => 'Agrega al menos un producto.',
+            'productos.*.required' => 'Selecciona el producto en todas las filas.',
+            'productos.*.exists' => 'Uno de los productos seleccionados no existe.',
+            'lotes.*.exists' => 'Uno de los lotes seleccionados no existe.',
+            'cantidades.*.required' => 'Indica la cantidad en todas las filas.',
+            'cantidades.*.integer' => 'Las cantidades deben ser números enteros.',
+            'cantidades.*.min' => 'Las cantidades deben ser de al menos 1.',
         ]);
 
-        if ($request->lote_id) {
-            $lote = Lote::find($request->lote_id);
+        $tipo = $request->tipo;
+        $motivo = $request->motivo;
 
-            if ($lote->producto_id != $request->producto_id) {
-                return back()->withInput()->withErrors(['lote_id' => 'El lote seleccionado no corresponde al producto elegido.']);
-            }
+        $productosIn = array_values($request->productos);
+        $lotesIn = array_values($request->lotes ?? []);
+        $cantidadesIn = array_values($request->cantidades);
 
-            if ($lote->cantidad <= 0) {
-                return back()->withInput()->withErrors(['lote_id' => 'Este lote está agotado. Registra la mercadería nueva como un lote nuevo en Lotes → Nuevo lote manual.']);
-            }
-
-            if ($request->tipo === 'salida' && $request->cantidad > $lote->cantidad) {
-                return back()->withInput()->withErrors(['cantidad' => "Stock insuficiente. El lote solo tiene {$lote->cantidad} unidades disponibles."]);
-            }
-
-            if (
-                $request->tipo === 'salida'
-                && $lote->fecha_vencimiento
-                && Carbon::parse($lote->fecha_vencimiento)->lt(Carbon::today())
-                && blank($request->motivo)
-            ) {
-                return back()->withInput()->withErrors([
-                    'motivo' => 'Este lote está vencido: indica el motivo de la salida (por ejemplo, baja por vencimiento).',
-                ]);
-            }
+        if (count($productosIn) !== count($cantidadesIn)) {
+            return back()->withInput()->withErrors(['items' => 'Los datos del formulario no coinciden. Recarga la página e inténtalo de nuevo.']);
         }
 
-        $producto = Producto::findOrFail($request->producto_id);
-        $stockAntes = (int) $producto->lotes()->sum('cantidad');
+        $filas = [];
 
-        DB::transaction(function () use ($request) {
-            Movimiento::create([
-                'producto_id' => $request->producto_id,
-                'lote_id' => $request->lote_id,
-                'user_id' => auth()->id(),
-                'tipo' => $request->tipo,
-                'cantidad' => $request->cantidad,
-                'motivo' => $request->motivo,
-            ]);
+        foreach ($productosIn as $i => $productoId) {
+            $filas[] = [
+                'n' => $i + 1,
+                'producto_id' => (int) $productoId,
+                'lote_id' => ! empty($lotesIn[$i]) ? (int) $lotesIn[$i] : null,
+                'cantidad' => (int) $cantidadesIn[$i],
+            ];
+        }
 
-            if ($request->lote_id) {
-                $lote = Lote::find($request->lote_id);
+        $afectados = [];
 
-                if ($request->tipo === 'entrada') {
-                    $lote->increment('cantidad', $request->cantidad, [
-                        'cantidad_inicial' => $lote->cantidad_inicial + $request->cantidad,
-                    ]);
-                } elseif ($request->tipo === 'salida') {
-                    $lote->decrement('cantidad', $request->cantidad);
-                } else {
-                    $lote->update(['cantidad' => $request->cantidad]);
+        DB::transaction(function () use ($filas, $tipo, $motivo, &$afectados) {
+            $productos = Producto::whereIn('id', array_column($filas, 'producto_id'))->get()->keyBy('id');
+
+            // Los lotes se bloquean mientras dura la operación: dos salidas simultáneas no pueden pasarse del stock
+            $idsLotes = array_values(array_filter(array_column($filas, 'lote_id')));
+            $lotes = Lote::whereIn('id', $idsLotes)->lockForUpdate()->get()->keyBy('id');
+
+            // Stock total de cada producto antes de mover nada (para el aviso de stock bajo)
+            foreach ($productos as $p) {
+                $afectados[$p->id] = ['producto' => $p, 'antes' => (int) $p->lotes()->sum('cantidad')];
+            }
+
+            $errores = [];
+            $usado = [];      // unidades que cada lote entrega en esta operación
+            $ajustados = [];  // lotes que ya se ajustan en esta operación
+            $hoy = Carbon::today();
+
+            foreach ($filas as $f) {
+                $p = $productos->get($f['producto_id']);
+                $pre = "Fila {$f['n']} ({$p->nombre}): ";
+
+                if (! $p->activo) {
+                    $errores[] = $pre . 'el producto está desactivado.';
+                    continue;
+                }
+
+                if (! $f['lote_id']) {
+                    $errores[] = $pre . 'selecciona el lote.';
+                    continue;
+                }
+
+                $lote = $lotes->get($f['lote_id']);
+                $nombreLote = $lote->numero_lote ?? ('#' . $lote->id);
+
+                if ($lote->producto_id != $p->id) {
+                    $errores[] = $pre . 'el lote seleccionado no corresponde a este producto.';
+                    continue;
+                }
+
+                if ($lote->cantidad <= 0) {
+                    $errores[] = $pre . "el lote {$nombreLote} está agotado. Registra la mercadería nueva como un lote nuevo en Lotes → Nuevo lote manual.";
+                    continue;
+                }
+
+                if ($tipo === 'salida') {
+                    $yaUsado = $usado[$lote->id] ?? 0;
+                    $disponible = $lote->cantidad - $yaUsado;
+
+                    if ($f['cantidad'] > $disponible) {
+                        $errores[] = $pre . "stock insuficiente en el lote {$nombreLote}: quedan {$disponible} unidades"
+                            . ($yaUsado > 0 ? ' (descontando lo que pides en otras filas).' : '.');
+                        continue;
+                    }
+
+                    $usado[$lote->id] = $yaUsado + $f['cantidad'];
+
+                    if ($lote->fecha_vencimiento
+                        && Carbon::parse($lote->fecha_vencimiento)->lt($hoy)
+                        && blank($motivo)) {
+                        $errores[] = $pre . "el lote {$nombreLote} está vencido: indica el motivo de la salida (por ejemplo, baja por vencimiento).";
+                    }
+                }
+
+                if ($tipo === 'ajuste') {
+                    if (isset($ajustados[$lote->id])) {
+                        $errores[] = $pre . "el lote {$nombreLote} ya se ajusta en otra fila.";
+                        continue;
+                    }
+
+                    $ajustados[$lote->id] = true;
+                }
+            }
+
+            if ($errores) {
+                throw ValidationException::withMessages(['items' => array_values(array_unique($errores))]);
+            }
+
+            foreach ($filas as $f) {
+                Movimiento::create([
+                    'producto_id' => $f['producto_id'],
+                    'lote_id' => $f['lote_id'],
+                    'user_id' => auth()->id(),
+                    'tipo' => $tipo,
+                    'cantidad' => $f['cantidad'],
+                    'motivo' => $motivo,
+                ]);
+
+                if ($f['lote_id']) {
+                    $lote = $lotes->get($f['lote_id']);
+
+                    if ($tipo === 'salida') {
+                        $lote->cantidad -= $f['cantidad'];
+                    } else {
+                        $lote->cantidad = $f['cantidad'];
+                    }
+
+                    $lote->save();
                 }
             }
         });
 
-        Avisos::stockBajo($producto, $stockAntes, (int) $producto->lotes()->sum('cantidad'));
+        foreach ($afectados as $a) {
+            Avisos::stockBajo($a['producto'], $a['antes'], (int) $a['producto']->lotes()->sum('cantidad'));
+        }
 
-        return redirect()->route('movimientos.index')->with('success', 'Movimiento registrado correctamente.');
+        $n = count($filas);
+
+        return redirect()->route('movimientos.index')->with(
+            'success',
+            $n === 1 ? 'Movimiento registrado correctamente.' : "{$n} movimientos registrados correctamente."
+        );
     }
 }
