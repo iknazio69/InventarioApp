@@ -16,6 +16,7 @@
         <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
         <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js" defer></script>
         <script src="{{ asset('js/chile.js') }}" defer></script>
+        <script src="{{ asset('js/formularios.js') }}?v=1" defer></script>
 
         @vite(['resources/css/app.css', 'resources/js/app.js'])
 
